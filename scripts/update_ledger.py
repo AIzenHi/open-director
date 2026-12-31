@@ -620,7 +620,9 @@ def collect_state(client: GitHub, repo: str, cfg: Config, now: str, event: dict[
             # 列表接口还没反映出新标签时，用事件里的 issue 补上。
             raw_comments[number] = client.get_paginated(f"/repos/{repo}/issues/{number}/comments")
             issues[number] = normalize_issue(issue_raw, raw_comments[number])
-        if trigger and not is_bot_comment(trigger):
+        # R3-N1：deleted 事件里被删的评论已经不在 API 列表里，不能把它从 payload 补回去；
+        # 只有 created / edited 才把触发评论兜底补进输入（列表接口有轻微延迟时用）。
+        if trigger and not is_bot_comment(trigger) and str(event.get("action") or "created") != "deleted":
             norm = normalize_comment(trigger)
             if all(int(c.get("id", 0)) != norm["id"] for c in raw_comments[number]):
                 raw_comments[number].append(trigger)
@@ -710,14 +712,43 @@ def write_repo_file(client: GitHub, repo: str, path: str, content: str, message:
     return False
 
 
+def _alias_ledger_users(data: dict[str, Any]) -> dict[str, Any]:
+    """R3-B1：data/ledger.json 出口统一给用户名做隐私别名（不改内存里的原始账本，回放仍来自评论）。
+
+    覆盖 Ledger.to_dict() 里所有含 GitHub login 的字段：voters 的 key、claim.director、
+    claim_history[*].director（将来若另有 *director*/*login* 字段也一并处理）。命中隐私串的
+    登录名换成 _alias_login 的稳定别名 user-<sha1前8位>，否则原样保留。
+    """
+    for p in data.get("proposals", []):
+        # voters: {login: {"赛季": 券数}} —— 改名后若与已有别名撞车就合并计数
+        voters = p.get("voters") or {}
+        renamed: dict[str, dict[str, int]] = {}
+        for login, seasons in voters.items():
+            alias = _alias_login(str(login))
+            bucket = renamed.setdefault(alias, {})
+            for season, n in (seasons or {}).items():
+                bucket[str(season)] = bucket.get(str(season), 0) + int(n)
+        p["voters"] = renamed
+        claim = p.get("claim")
+        if isinstance(claim, dict) and claim.get("director"):
+            claim["director"] = _alias_login(str(claim["director"]))
+        history = p.get("claim_history") or []
+        p["claim_history"] = [
+            {**h, "director": _alias_login(str(h["director"]))} if isinstance(h, dict) and h.get("director") else dict(h)
+            for h in history
+        ]
+    return data
+
+
 def _quarantined_ledger_dict(ledger: V.Ledger, now: str, quarantined: dict[int, dict[str, Any]]) -> dict[str, Any]:
-    """data/ledger.json 的内容：命中红线隔离的提案，标题/链接换成占位（不把禁词提交进 main）。"""
+    """data/ledger.json 的内容：命中红线隔离的提案，标题/链接换成占位（不把禁词提交进 main）；
+    所有用户名走 _alias_ledger_users 脱敏（R3-B1：隐私串登录名不能把写盘复检打崩）。"""
     data = ledger.to_dict(now)
     for p in data["proposals"]:
         if p["number"] in quarantined:
             p["title"] = f"（标题含红线词，暂扣中 #{p['number']}）"
             p["url"] = ""
-    return data
+    return _alias_ledger_users(data)
 
 
 def render_data_files(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, Any]], now: str,

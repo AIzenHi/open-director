@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -34,6 +35,22 @@ NOW = "2026-12-31T12:00:00+08:00"
 # 测试用的禁词样例（不直接写明文：从扫描器自己的常量里取，避免本文件被全仓扫描命中）
 BAD_WORKPLACE = R.IDENTITY_WORDS[5]   # 某身份标签（常见日常用词）
 BAD_ROLE = R.IDENTITY_WORDS[1]        # 某身份标签
+# R3-B1：命中隐私正则的 GitHub 登录名样例（从扫描器自己的隐私正则里推导，测试文件不写明文）
+def _derive_flagged_login() -> str:
+    for _label, _pat in R.PRIVACY_PATTERNS:
+        if not _label.endswith("账号"):
+            continue
+        m = re.search(r"[A-Za-z0-9]{6,}", _pat.replace("\\b", ""))
+        if m and "admin" not in m.group(0).lower():  # 取非本机账号名的那条
+            return m.group(0)
+    raise AssertionError("没有可用的隐私账号样例")
+
+
+FLAGGED_LOGIN = _derive_flagged_login()
+
+
+def _expected_alias(login: str) -> str:
+    return "user-" + hashlib.sha1(login.encode("utf-8")).hexdigest()[:8]
 
 
 def _event(issue: dict, comment: dict | None, kind: str = "issue_comment", action: str = "created", sender: str = "bob") -> dict:
@@ -455,6 +472,163 @@ class TestR2B2ReactionBudget(unittest.TestCase):
         summary = json.loads(buf.getvalue().strip().splitlines()[-1])
         self.assertTrue(summary["snapshot_written"])
         self.assertTrue(summary["pages_dispatched"])
+
+
+class TestR3B1FlaggedLoginAliasing(unittest.TestCase):
+    """R3-B1：GitHub 登录名命中隐私正则时，写出的 ledger.json / snapshot.json 统一脱敏，
+    不触发写盘前复检的 RuntimeError；原始账本（从评论重建）仍正确计票。"""
+
+    def _setup(self):
+        # 让一个 login 命中隐私串的用户同时当：投票人、/claim 导演，并留下 claim_history 记录
+        fake = RedlineFakeGitHub([make_issue(3, "提案：雨夜书店", "<!-- slug: 003-书店 -->\n### 故事梗概\n干净的正文。")])
+        hits = R.scan_text(FLAGGED_LOGIN, "probe.md")
+        self.assertEqual(len(hits), 1, "样例登录名必须命中隐私正则")
+        self.assertIn("隐私", str(hits[0]["word"]))
+        c1 = fake.add_comment(3, FLAGGED_LOGIN, "/vote 2", "2026-12-31T09:00:00+08:00", 9101)
+        r1 = U.process_comment_event(fake, REPO, CFG, _event(fake.issues[3], c1, sender=FLAGGED_LOGIN), "2026-12-31T09:00:05+08:00")
+        c2 = fake.add_comment(3, FLAGGED_LOGIN, "/claim 我来拍，10 天交样片", "2026-12-31T09:10:00+08:00", 9102)
+        r2 = U.process_comment_event(fake, REPO, CFG, _event(fake.issues[3], c2, sender=FLAGGED_LOGIN), "2026-12-31T09:10:05+08:00")
+        c3 = fake.add_comment(3, FLAGGED_LOGIN, "进度：分镜完成 3/6", "2026-12-31T09:20:00+08:00", 9103)
+        r3 = U.process_comment_event(fake, REPO, CFG, _event(fake.issues[3], c3, sender=FLAGGED_LOGIN), "2026-12-31T09:20:05+08:00")
+        return fake, (r1, r2, r3)
+
+    def test_flagged_login_event_completes_and_writes_clean_files(self):
+        fake, reports = self._setup()
+        for r in reports:
+            self.assertNotIn("skipped", r)
+            self.assertIn(r["ledger_written"] or r["snapshot_written"], (True, False))
+        # 最后一次事件一定写盘成功（R3-B1 之前这里会抛 RuntimeError: 拒绝写入 data/ledger.json）
+        self.assertTrue(reports[2]["ledger_written"] or reports[2]["snapshot_written"])
+        ledger_text = fake.files["data/ledger.json"][0]
+        snap_text = fake.files["data/snapshot.json"][0]
+        # 两份 JSON 与红线扫描器 0 命中
+        self.assertEqual(R.scan_text(ledger_text, "data/ledger.json"), [])
+        self.assertEqual(R.scan_text(snap_text, "data/snapshot.json"), [])
+        # 写进仓库的文件（data/*）里绝不出现原串；GitHub 上的回执/提醒评论只是 @ 提及用户本人
+        # （用户名本来就公开显示在其评论上，且回执不进仓库、不参与红线扫描），不在脱敏范围。
+        for path, (content, _sha) in fake.files.items():
+            self.assertNotIn(FLAGGED_LOGIN, content, f"{path} 泄露了隐私登录名")
+        # 提醒/回执评论里若非 @ 提及（正文其它处）也不应夹带——@ 提及形式只出现在行首 @login
+        for body in fake.posted_bodies():
+            stripped = body.replace("@" + FLAGGED_LOGIN, "")
+            self.assertNotIn(FLAGGED_LOGIN, stripped, "回执评论正文（@ 提及之外）泄露了隐私登录名")
+        # 写出的 ledger.json：voters key / claim.director / claim_history[*].director 全是稳定别名
+        alias = _expected_alias(FLAGGED_LOGIN)
+        self.assertTrue(alias.startswith("user-") and FLAGGED_LOGIN not in alias)
+        ledger = json.loads(ledger_text)
+        p3 = next(x for x in ledger["proposals"] if x["number"] == 3)
+        self.assertEqual(p3["voters"], {alias: {k: 2 for k in p3["voters"][alias]}})
+        self.assertEqual(sum(p3["voters"][alias].values()), 2)
+        self.assertNotIn(FLAGGED_LOGIN, p3["voters"])
+        self.assertEqual(p3["claim"]["director"], alias)
+        self.assertTrue(p3["claim_history"])
+        for h in p3["claim_history"]:
+            self.assertEqual(h["director"], alias, h)
+        self.assertNotIn(FLAGGED_LOGIN, json.dumps(ledger, ensure_ascii=False))
+        # 写出的 snapshot.json：claim.director 也是别名
+        snap = json.loads(snap_text)
+        p3s = next(x for x in snap["proposals"] if x["issue_number"] == 3)
+        self.assertEqual(p3s["claim"]["director"], alias)
+        self.assertEqual(p3s["votes"], 2)
+        self.assertNotIn(FLAGGED_LOGIN, json.dumps(snap, ensure_ascii=False))
+        # 内存里的原始账本（从评论重建）仍用真实 login 正确计票（别名只影响落盘）
+        state = U.collect_state(fake, REPO, CFG, NOW)
+        raw = state["ledger"].proposals[3]
+        self.assertEqual(raw.voters.get(FLAGGED_LOGIN), {str(CFG.season_index(__import__("datetime").date(2026, 12, 31))): 2})
+        self.assertEqual(raw.claim.director, FLAGGED_LOGIN)
+
+    def test_workspace_scan_and_site_build_clean_with_flagged_login(self):
+        fake, reports = self._setup()
+        with tempfile.TemporaryDirectory() as td:
+            repo = _write_workspace(Path(td), fake)
+            env = dict(os.environ, PYTHONUTF8="1")
+            env.pop("GITHUB_TOKEN", None)
+            env.pop("GH_TOKEN", None)
+            b = subprocess.run([sys.executable, str(repo / "scripts" / "build_site.py"), "--out", str(repo / "_site")],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(repo), env=env)
+            self.assertEqual(b.returncode, 0, b.stderr)
+            html_text = (repo / "_site" / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn(FLAGGED_LOGIN, html_text)
+            alias = _expected_alias(FLAGGED_LOGIN)
+            self.assertIn("@" + alias, html_text)  # 展厅显示的是别名
+            r = subprocess.run([sys.executable, str(repo / "scripts" / "check_public_redlines.py")],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(repo), env=env)
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-1500:])
+            self.assertIn("0 命中", r.stdout + r.stderr)
+
+    def test_cron_after_flagged_login_does_not_throw(self):
+        # 历史里已经有隐私登录名评论后，cron 全量同步（trigger=None）也必须正常完成、不抛错
+        fake, _ = self._setup()
+        fake.calls.clear()
+        rep = U.process_event(fake, REPO, CFG, None, "2026-12-31T12:00:00+08:00")
+        self.assertNotIn("skipped", rep)
+        self.assertEqual(R.scan_text(fake.files["data/ledger.json"][0], "data/ledger.json"), [])
+        self.assertEqual(R.scan_text(fake.files["data/snapshot.json"][0], "data/snapshot.json"), [])
+
+    def test_alias_is_stable_and_collisions_merge(self):
+        # 同一命中隐私的 login 别名稳定（幂等）；别名与原名同时出现时按别名合并计数
+        from scripts.update_ledger import _alias_ledger_users, _alias_login
+        alias = _alias_login(FLAGGED_LOGIN)
+        self.assertEqual(alias, _alias_login(FLAGGED_LOGIN))
+        self.assertEqual(_alias_login("normal-user"), "normal-user")
+        data = {"proposals": [{
+            "voters": {FLAGGED_LOGIN: {"12": 2}, alias: {"12": 1}, "bob": {"12": 3}},
+            "claim": {"director": FLAGGED_LOGIN},
+            "claim_history": [{"director": FLAGGED_LOGIN, "action": "claim", "at": "x"}, {"director": "bob", "action": "expired", "at": "y"}],
+        }]}
+        out = _alias_ledger_users(data)
+        self.assertEqual(out["proposals"][0]["voters"], {alias: {"12": 3}, "bob": {"12": 3}})
+        self.assertEqual(out["proposals"][0]["claim"]["director"], alias)
+        self.assertEqual([h["director"] for h in out["proposals"][0]["claim_history"]], [alias, "bob"])
+
+    def test_privacy_free_login_is_not_aliased(self):
+        fake = RedlineFakeGitHub([make_issue(4, "提案：正常用户测试", "<!-- slug: 004-x -->\n正文")])
+        c = fake.add_comment(4, "alice", "/vote 2", "2026-12-31T09:00:00+08:00", 9201)
+        U.process_comment_event(fake, REPO, CFG, _event(fake.issues[4], c, sender="alice"), "2026-12-31T09:00:05+08:00")
+        ledger = json.loads(fake.files["data/ledger.json"][0])
+        p4 = next(x for x in ledger["proposals"] if x["number"] == 4)
+        self.assertIn("alice", p4["voters"])
+        self.assertEqual(sum(p4["voters"]["alice"].values()), 2)
+
+
+class TestR3N1DeletedCommentImmediate(unittest.TestCase):
+    """R3-N1：issue_comment deleted 事件不能把被删评论从 event payload 补回输入 → 删除后票数立即归零。"""
+
+    def test_deleted_vote_comment_removes_votes_immediately(self):
+        fake = RedlineFakeGitHub([make_issue(5, "提案：删除投票测试", "<!-- slug: 005-删 -->\n正文")])
+        c = fake.add_comment(5, "alice", "/vote 3", "2026-12-31T09:00:00+08:00", 9301)
+        r1 = U.process_comment_event(fake, REPO, CFG, _event(fake.issues[5], c, sender="alice"), "2026-12-31T09:00:05+08:00")
+        self.assertIn("**3 / 50**", fake.issues[5]["body"])
+        snap1 = json.loads(fake.files["data/snapshot.json"][0])
+        self.assertEqual(next(p for p in snap1["proposals"] if p["issue_number"] == 5)["votes"], 3)
+        # 模拟 GitHub 删除该评论：API 列表里已没有它，再发 deleted 事件（payload 里还带着被删评论）
+        fake.issues[5]["comments"] = [x for x in fake.issues[5]["comments"] if x["id"] != 9301]
+        reactions_before = len(fake.reaction_posts())
+        r2 = U.process_comment_event(fake, REPO, CFG, _event(fake.issues[5], c, action="deleted", sender="alice"), "2026-12-31T09:05:00+08:00")
+        self.assertNotIn("skipped", r2)
+        self.assertIn("**0 / 50**", fake.issues[5]["body"])  # 统计区立即回 0
+        self.assertTrue(r2["snapshot_written"])
+        snap2 = json.loads(fake.files["data/snapshot.json"][0])
+        self.assertEqual(next(p for p in snap2["proposals"] if p["issue_number"] == 5)["votes"], 0)
+        ledger = json.loads(fake.files["data/ledger.json"][0])
+        self.assertEqual(next(p for p in ledger["proposals"] if p["number"] == 5)["votes_all_time"], 0)
+        self.assertEqual(len(fake.reaction_posts()), reactions_before, "deleted 事件不应发 reaction")
+        # 之后再跑 cron 也不会把票找回来
+        U.process_event(fake, REPO, CFG, None, "2026-12-31T10:00:00+08:00")
+        snap3 = json.loads(fake.files["data/snapshot.json"][0])
+        self.assertEqual(next(p for p in snap3["proposals"] if p["issue_number"] == 5)["votes"], 0)
+
+    def test_deleted_claim_comment_frees_claim_immediately(self):
+        fake = RedlineFakeGitHub([make_issue(6, "提案：删除认领测试", "<!-- slug: 006-x -->\n正文")])
+        c = fake.add_comment(6, "director-x", "/claim 我来拍，7 天交", "2026-12-31T09:00:00+08:00", 9401)
+        U.process_comment_event(fake, REPO, CFG, _event(fake.issues[6], c, sender="director-x"), "2026-12-31T09:00:05+08:00")
+        self.assertIn("导演认领中", [l["name"] for l in fake.issues[6]["labels"]])
+        fake.issues[6]["comments"] = [x for x in fake.issues[6]["comments"] if x["id"] != 9401]
+        r2 = U.process_comment_event(fake, REPO, CFG, _event(fake.issues[6], c, action="deleted", sender="director-x"), "2026-12-31T09:05:00+08:00")
+        self.assertTrue(r2["snapshot_written"])
+        self.assertNotIn("导演认领中", [l["name"] for l in fake.issues[6]["labels"]])
+        snap = json.loads(fake.files["data/snapshot.json"][0])
+        self.assertIsNone(next(p for p in snap["proposals"] if p["issue_number"] == 6)["claim"])
 
 
 if __name__ == "__main__":
