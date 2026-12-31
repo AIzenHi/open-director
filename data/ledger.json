@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-31T12:00:00+08:00",
+  "generated_at": "2026-12-31T17:49:26.638065+08:00",
   "season": {
     "index": 12,
     "label": "S13（2026-12-07 ~ 2027-01-03）",
@@ -20,5 +20,96 @@
     "season_weeks": 4,
     "season_days": 28
   },
-  "proposals": []
+  "proposals": [
+    {
+      "number": 1,
+      "title": "提案：雨的第七种写法",
+      "url": "https://github.com/AIzenHi/open-director/issues/1",
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:中"
+      ],
+      "votes_season": 0,
+      "votes_all_time": 0,
+      "votes_effective": 0,
+      "distinct_voters": 0,
+      "voters": {},
+      "claim_status": null,
+      "claim": null,
+      "claim_history": []
+    },
+    {
+      "number": 2,
+      "title": "提案：最后一班渡轮",
+      "url": "https://github.com/AIzenHi/open-director/issues/2",
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:中"
+      ],
+      "votes_season": 0,
+      "votes_all_time": 0,
+      "votes_effective": 0,
+      "distinct_voters": 0,
+      "voters": {},
+      "claim_status": null,
+      "claim": null,
+      "claim_history": []
+    },
+    {
+      "number": 3,
+      "title": "提案：失物招领处的哑巴钟",
+      "url": "https://github.com/AIzenHi/open-director/issues/3",
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:低"
+      ],
+      "votes_season": 0,
+      "votes_all_time": 0,
+      "votes_effective": 0,
+      "distinct_voters": 0,
+      "voters": {},
+      "claim_status": null,
+      "claim": null,
+      "claim_history": []
+    },
+    {
+      "number": 4,
+      "title": "提案：会唱歌的旧收音机",
+      "url": "https://github.com/AIzenHi/open-director/issues/4",
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:中"
+      ],
+      "votes_season": 0,
+      "votes_all_time": 0,
+      "votes_effective": 0,
+      "distinct_voters": 0,
+      "voters": {},
+      "claim_status": null,
+      "claim": null,
+      "claim_history": []
+    },
+    {
+      "number": 5,
+      "title": "提案：先别叫醒月亮",
+      "url": "https://github.com/AIzenHi/open-director/issues/5",
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:高"
+      ],
+      "votes_season": 0,
+      "votes_all_time": 0,
+      "votes_effective": 0,
+      "distinct_voters": 0,
+      "voters": {},
+      "claim_status": null,
+      "claim": null,
+      "claim_history": []
+    }
+  ]
 }
