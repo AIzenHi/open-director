@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-31T17:49:26.638065+08:00",
+  "generated_at": "2026-12-31T17:51:14.106245+08:00",
   "season": {
     "index": 12,
     "label": "S13（2026-12-07 ~ 2027-01-03）",
@@ -30,11 +30,15 @@
         "状态:征集中",
         "难度:中"
       ],
-      "votes_season": 0,
-      "votes_all_time": 0,
-      "votes_effective": 0,
-      "distinct_voters": 0,
-      "voters": {},
+      "votes_season": 2,
+      "votes_all_time": 2,
+      "votes_effective": 2,
+      "distinct_voters": 1,
+      "voters": {
+        "AIzenHi": {
+          "12": 2
+        }
+      },
       "claim_status": null,
       "claim": null,
       "claim_history": []
