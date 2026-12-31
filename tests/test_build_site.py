@@ -172,6 +172,150 @@ class TestSiteOffline(unittest.TestCase):
         self.assertNotIn("javascript:alert", html_text)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_text)
 
+    def test_community_issue_proposal_enters_cards_sprint_and_detail(self):
+        # B5：snapshot 里没有本地 proposals/ 目录的 Issue 提案，也要进卡片、冲刺区和详情弹层
+        import datetime as dt
+        from scripts.config import BEIJING
+        from scripts.build_site import build_data, render_html
+        snap = {
+            "schema": 1, "generated_at": "2026-12-31T12:00:00+08:00", "threshold": 50, "monthly_slots": 2,
+            "season": {"label": "S13（2026-12-07 ~ 2027-01-03）", "days_until_end": 4},
+            "config": {"daily_vouchers": 3, "default_vote": 1, "vote_max_per_comment": 3, "per_proposal_vote_cap": 20,
+                       "threshold": 50, "monthly_slots": 2, "claim_lock_days": 7, "claim_extension_days": 7,
+                       "season_weeks": 4, "season_days": 28},
+            "proposals": [
+                {"slug": "issue-99", "issue_number": 99, "issue_url": "https://github.com/AIzenHi/open-director/issues/99",
+                 "title": "提案：社区新提案99", "excerpt": "一个关于社区提案的摘要，写的是雨夜里的旧书店。",
+                 "votes": 60, "votes_all_time": 60, "votes_season": 12, "voters": 7,
+                 "labels": ["提案", "状态:征集中", "认领招募"], "status": "状态:冲刺开机",
+                 "claim": {"director": "neo", "deadline": "2027-01-05T10:00:00+08:00", "confirmed": False, "extended": False, "status": "active"},
+                 "contributors": ["alice", {"github": "bob", "type": "分镜"}, "carol"]},
+                {"slug": "issue-100", "issue_number": 100, "issue_url": "https://github.com/AIzenHi/open-director/issues/100",
+                 "title": "提案：没人投的社区提案", "excerpt": "票很少的那种。", "votes": 1, "voters": 1,
+                 "labels": ["提案", "状态:征集中"], "status": "状态:征集中", "claim": None},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            snap_path = Path(td) / "snap.json"
+            snap_path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            data = build_data(CFG, ROOT / "proposals", snap_path, Path(td) / "none.json",
+                              ROOT / "scripts" / "proposals_catalog.json", dt.datetime(2026, 12, 31, 12, 0, tzinfo=BEIJING))
+            html_text = render_html(data, CFG)
+        self.assertEqual((data["seed_count"], data["community_count"]), (5, 2))
+        self.assertEqual(len(data["proposals"]), 7)
+        # 冲刺区：60 券的社区提案进大卡（并显示认领导演 + 60/50）
+        self.assertEqual(html_text.count('class="sprint-card"'), 1)
+        self.assertIn('class="sprint-card" data-id="issue-99"', html_text)
+        self.assertNotIn('class="sprint-card" data-id="issue-100"', html_text)
+        self.assertIn("社区新提案99", html_text)
+        self.assertIn("@neo", html_text)
+        self.assertIn('<strong>60</strong> / 50 券', html_text)
+        # 卡片：两条社区提案都在网格里，带 data-community=1 和跳转 Issue 的链接
+        cards = re.findall(r'<article class="card"[^>]*>', html_text)
+        self.assertEqual(len(cards), 7)
+        c99 = next(c for c in cards if 'data-id="issue-99"' in c)
+        self.assertIn('data-community="1"', c99)
+        self.assertIn('data-status="sprint"', c99)
+        self.assertIn('data-rec="1"', c99)  # 有活跃认领 → 招募导演命中
+        self.assertIn('data-votes="60"', c99)
+        self.assertIn('data-id="issue-100"', html_text)
+        # 详情：摘要正文、来源 Issue 号、共创者名单、跳转 Issue 的链接
+        m = re.search(r'<script id="detail-data" type="application/json">(.*?)</script>', html_text, re.S)
+        details = json.loads(m.group(1))
+        self.assertIn("issue-99", details)
+        d99 = details["issue-99"]
+        self.assertIn("雨夜里的旧书店", d99)
+        self.assertIn("社区 Issue 提案 #99", d99)
+        self.assertIn("共创者名单", d99)
+        self.assertIn("@alice", d99)
+        self.assertIn("@bob", d99)
+        self.assertIn("分镜", d99)
+        self.assertIn("https://github.com/AIzenHi/open-director/issues/99", d99)
+        self.assertIn("去提案 Issue 投票 / 认领", d99)
+        # 没有贡献者的社区提案显示空态
+        self.assertIn("还没有共创贡献者", details["issue-100"])
+        # 种子提案的共创者名单空态也在
+        self.assertIn("还没有共创贡献者", details["001"])
+
+    def test_seed_detail_shows_contributors_when_present(self):
+        raw = json.loads((FIXTURES / "snapshot-demo.json").read_text(encoding="utf-8"))
+        p003 = next(p for p in raw["proposals"] if p["slug"] == "003-fixture")
+        p003["contributors"] = ["dana", "eli"]
+        with tempfile.TemporaryDirectory() as td:
+            snap_path = Path(td) / "snap.json"
+            snap_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            html_text = _build(Path(td) / "_site", snapshot=snap_path, now="2026-12-31T12:00:00+08:00")
+        m = re.search(r'<script id="detail-data" type="application/json">(.*?)</script>', html_text, re.S)
+        d003 = json.loads(m.group(1))["003"]
+        self.assertIn("共创者名单", d003)
+        self.assertIn("@dana", d003)
+        self.assertIn("@eli", d003)
+        self.assertNotIn("还没有共创贡献者", d003)
+
+    def test_rules_copy_comes_from_snapshot_or_config_not_hardcoded(self):
+        # N4：换一份 config.json（claim_lock_days=9 等），不传 snapshot 时展厅文案跟 config 走
+        import json as _json
+        from scripts.config import load_config
+        alt = _json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        alt.update({"claim_lock_days": 9, "default_vote": 2, "vote_max_per_comment": 5, "daily_vouchers": 4})
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text(_json.dumps(alt, ensure_ascii=False), encoding="utf-8")
+            out = Path(td) / "_site"
+            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_site.py"), "--out", str(out),
+                                "--snapshot", str(Path(td) / "none.json"), "--config", str(cfg_path)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(ROOT))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            html_text = (out / "index.html").read_text(encoding="utf-8")
+            d = json.loads(re.search(r'<script id="detail-data" type="application/json">(.*?)</script>', html_text, re.S).group(1))
+        # 详情里的锁定天数、单条上限、默认票数都读 config，不是写死的 7 / 3 / 1
+        self.assertIn("锁定 9 天", d["001"])
+        self.assertNotIn("锁定 7 天", d["001"])
+        self.assertIn("投 1–5 张", d["001"])
+        self.assertIn("默认 2 张", d["001"])
+        # 底部规则卡片也跟 config 走
+        self.assertIn("免费获得 <strong>4 张</strong>", html_text)
+        self.assertIn("认领锁定期 <strong>9 天</strong>", html_text)
+        self.assertIn("默认 2 张", html_text)
+        self.assertIn("顺延一次", html_text)
+        self.assertIn("+ 7 天", html_text)  # 顺延天数读 config（claim_extension_days=7）
+
+    def test_snapshot_claim_fields_drive_detail_copy(self):
+        # 有进度的认领 / 已确认的认领 / 过期释放的认领，详情文案各不相同（B3 展厅侧）
+        from scripts.build_site import build_data, render_html
+        import datetime as dt
+        from scripts.config import BEIJING
+        base = {"slug": "001-x", "issue_number": 1, "issue_url": "https://github.com/AIzenHi/open-director/issues/1",
+                "title": "提案：测试", "excerpt": "", "votes": 10, "voters": 1, "labels": ["提案", "状态:征集中"],
+                "status": "状态:征集中"}
+        snap = {"generated_at": "2026-12-31T12:00:00+08:00", "threshold": 50, "monthly_slots": 2, "proposals": [
+            dict(base, slug="001-x", claim={"director": "d1", "deadline": "2027-01-05T10:00:00+08:00", "confirmed": True,
+                                            "extended": False, "status": "active", "last_progress_at": ""}),
+            dict(base, slug="002-x", issue_number=2, claim={"director": "d2", "deadline": "2027-01-05T10:00:00+08:00", "confirmed": False,
+                                                            "extended": False, "status": "active", "last_progress_at": "2026-12-30T10:00:00+08:00"}),
+            dict(base, slug="003-x", issue_number=3, claim={"director": "d3", "deadline": "2026-12-28T10:00:00+08:00", "confirmed": False,
+                                                            "extended": False, "status": "expired", "last_progress_at": ""}),
+            dict(base, slug="004-x", issue_number=4, claim=None),
+        ]}
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "s.json"
+            sp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            data = build_data(CFG, ROOT / "proposals", sp, Path(td) / "none.json", ROOT / "scripts" / "proposals_catalog.json",
+                              dt.datetime(2026, 12, 31, 12, 0, tzinfo=BEIJING))
+            html_text = render_html(data, CFG)
+        d = json.loads(re.search(r'<script id="detail-data" type="application/json">(.*?)</script>', html_text, re.S).group(1))
+        self.assertIn("主理人已确认，制作中", d["001"])
+        self.assertIn("已在锁定期内提交明确进度", d["002"])
+        self.assertIn("已释放回池", d["003"])
+        self.assertIn("还没有导演认领", d["004"])
+        self.assertIn("锁定 7 天", d["004"])
+        # 活跃认领的两条卡片带 data-rec=1；过期的不带
+        cards = {m.group(1): m.group(0) for m in re.finditer(r'<article class="card" data-id="([^"]+)"[^>]*>', html_text)}
+        self.assertIn('data-rec="1"', cards["001"])
+        self.assertIn('data-rec="1"', cards["002"])
+        self.assertIn('data-rec="0"', cards["003"])
+        self.assertIn('data-rec="0"', cards["004"])
+
     def test_build_site_uses_only_stdlib(self):
         src = (ROOT / "scripts" / "build_site.py").read_text(encoding="utf-8")
         imports = set(re.findall(r"^\s*(?:import|from)\s+([A-Za-z_][\w.]*)", src, re.M))

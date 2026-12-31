@@ -29,10 +29,17 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("workflow_dispatch:", t)
         self.assertIn("concurrency:", t)
         self.assertIn("group: vote-ledger", t)
-        # 最小权限：只给 issues/content 写，不给 actions / packages / deployments 等
+        # 最小权限：只给 issues/content 写 + actions:write（仅用于 workflow_dispatch 触发 pages.yml），
+        # 不给 packages / deployments / checks / security-events 等。
         perm_block = t.split("permissions:", 1)[1].split("concurrency:", 1)[0]
         granted = dict(re.findall(r"^\s{2}(\w[\w-]*):\s*(\w+)", perm_block, re.M))
-        self.assertEqual(granted, {"contents": "write", "issues": "write", "pull-requests": "read"})
+        self.assertEqual(granted, {"contents": "write", "issues": "write", "pull-requests": "read", "actions": "write"})
+        # actions:write 的唯一用途：POST /actions/workflows/pages.yml/dispatches（在脚本里，不在 workflow 的 run 里）
+        self.assertIn("actions/workflows/pages.yml/dispatches", (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8"))
+        # pages.yml 必须能被 workflow_dispatch 触发（GITHUB_TOKEN 提交带 [skip ci]，push 不会触发它）
+        pages = read("workflows/pages.yml")
+        self.assertIn("workflow_dispatch:", pages)
+        self.assertIn("workflow_dispatch", t)  # vote-ledger 自己也能手动触发全量重建
         self.assertIn("secrets.GITHUB_TOKEN", t)
         # 不检出外部 action 的写权限之外的东西；不用 pull_request_target 之类危险触发器
         self.assertNotIn("pull_request_target", t)
@@ -80,6 +87,14 @@ class TestWorkflows(unittest.TestCase):
         self.assertNotIn("subprocess", src)
         self.assertNotIn("eval(", src)
         self.assertNotIn("exec(", src)
+
+    def test_pages_dispatch_wired_after_data_change(self):
+        src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")
+        self.assertIn("def dispatch_pages(", src)
+        self.assertIn("if (report[\"ledger_written\"] or report[\"snapshot_written\"]) and not dry_run:", src)
+        # 数据没变就不触发 Pages；评论事件与 cron 都经过 sync_all
+        self.assertIn("def sync_all(", src)
+        self.assertIn("report = sync_all(client, repo, cfg, state, now, dry_run=False)", src)
 
     def test_retry_and_idempotency_helpers_present(self):
         src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")

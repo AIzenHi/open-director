@@ -14,18 +14,24 @@
 
 口径（与 GOVERNANCE.md 一字不差）
 --------------------------------
-- 每人每天（北京时间自然日）免费获得 3 张券；当天没用完的留在手里。
-- 每 4 周（28 天）一季。赛季结束时，手中**未投出**的余额清零；**已投出的券不清零**，
-  继续算在提案的总券数里。
-- 单条评论投 1–3 张；每人对同一提案累计最多 20 张（跨赛季累计，防一人包场）。
+- 每人每天（北京时间自然日）免费获得 3 张券（`config.json` 的 `daily_vouchers`）；
+  当天没用完的留在手里。余额**跨提案共用**：当天投给 A 的券，不能再投给 B。
+- 每 4 周（28 天）一季。赛季结束时，手中**未投出**的余额清零并重新按天发放。
+- **已投出的券永不清零、撤回才扣减**：提案的门槛判定看「有效券数」= 全周期累计
+  投出且未撤回的券（`total_all_seasons`），换季不会掉回征集中；达门槛但当月名额
+  没排上的提案保留券数进入下期，不用重新拉票。
+- 单条评论投 1–3 张（`vote_max_per_comment`）；不写数字时投 `default_vote` 张。每人对同一提案
+  累计最多 20 张（`per_proposal_vote_cap`，跨赛季累计，防一人包场）。
 - 撤回：只能撤回**本季**投出的券（上一季已结算的不退），按提案整体撤回
-  「你本季在本提案投出的全部券」；撤回的券回到你本赛季余额。
-- 认领：`/claim` 后进入 7 天锁定；到期前没有进度或交付样片，自动释放回池；
-  锁定期内导演自己的新评论记为一次进度；主理人可用 `/extend` 顺延一次（再 7 天），
-  也可用 `/confirm @某人` 确认并转「状态:已认领」、`/release` 强制释放。
-- 状态标签：提案本季券数 ≥ 50 且仍处于「状态:征集中/状态:休眠」时自动改
-  「状态:冲刺开机」；「状态:已认领 / 状态:试映中 / 状态:已上映 / 状态:未过审」
-  属人工状态，脚本**不会**自动改动。
+  「你本季在本提案投出的全部券」；撤回的券回到你本赛季余额，并从提案有效券数里扣掉。
+- 认领：`/claim` 后进入 7 天锁定。锁定期内满足下面任一条件，就**不会**被自动释放：
+  ① 导演本人发过「明确进度」评论（含 样片/成片/试映/首帧/交付/进度/分镜/更新 等字样，
+  或贴了 http(s) 样片链接）；② 主理人已 `/confirm @导演`（进入制作期，由主理人
+  `/release` 管理）。两个条件都没有、且过了截止时间，才由每日 cron 自动释放回池。
+  主理人可 `/extend` 顺延一次：新截止 = max(批准时间, 原截止) + 7 天。
+- 状态标签：提案有效券数 ≥ 50 且仍处于「状态:征集中/状态:休眠/状态:冲刺开机」时
+  自动改「状态:冲刺开机」（撤回后掉回门槛以下则退回征集中）；「状态:已认领 /
+  状态:试映中 / 状态:已上映 / 状态:未过审」属人工状态，脚本**不会**自动改动。
 """
 
 from __future__ import annotations
@@ -62,18 +68,44 @@ AUTO_STATUSES = frozenset({STATUS_COLLECTING, STATUS_DORMANT, STATUS_SPRINT})
 CLAIM_LABEL = "导演认领中"
 LABEL_CLAIM_REQUEST = "认领招募"
 
-DEFAULT_VOTE = 1
-
-# 指令词：只认第一行开头的固定写法，后面的自然语言（制作思路等）原样保留。
+# 指令词全表：只认第一行开头的固定写法，后面的自然语言（制作思路等）原样保留。
 # 绝不求值、不执行：只做字符串匹配和严格的十进制数字解析。
+# 中文别名只保留不易误触的「动词+名词」写法：「确认」「顺延」这类日常词不算指令，
+# 主理人必须写 /confirm、/extend、/release（或「确认认领」「顺延认领」「释放认领」）。
 _DIGITS_RE = re.compile(r"^[0-9]+$")
 _VOTE_WORDS = ("/vote", "投票")
 _UNVOTE_WORDS = ("/unvote", "撤回投票")
 _CLAIM_WORDS = ("/claim", "认领导演")
 _UNCLAIM_WORDS = ("/unclaim", "放弃认领")
-_CONFIRM_WORDS = ("/confirm", "确认")
-_EXTEND_WORDS = ("/extend", "顺延")
+_CONFIRM_WORDS = ("/confirm", "确认认领")
+_EXTEND_WORDS = ("/extend", "顺延认领")
 _RELEASE_WORDS = ("/release", "释放认领")
+
+# 指令别名全表（给文档/测试用；与 parse_command 的匹配逻辑一一对应）
+COMMAND_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("vote", _VOTE_WORDS),
+    ("unvote", _UNVOTE_WORDS),
+    ("claim", _CLAIM_WORDS),
+    ("unclaim", _UNCLAIM_WORDS),
+    ("confirm", _CONFIRM_WORDS),
+    ("extend", _EXTEND_WORDS),
+    ("release", _RELEASE_WORDS),
+)
+
+# 「明确进度 / 交样片」评论的判定词：导演在锁定期内发含这些字样（或贴链接）的普通评论，
+# 记为一次有效进度，认领不再被每日 cron 自动释放。
+DELIVERY_KEYWORDS = ("样片", "成片", "试映", "首帧", "交付")
+PROGRESS_KEYWORDS = DELIVERY_KEYWORDS + ("进度", "分镜", "更新")
+
+
+def looks_like_delivery(body: str) -> bool:
+    text = body or ""
+    return any(k in text for k in DELIVERY_KEYWORDS)
+
+
+def looks_like_progress(body: str) -> bool:
+    text = body or ""
+    return any(k in text for k in PROGRESS_KEYWORDS) or "http://" in text or "https://" in text
 
 # 注释块（自动写回 Issue 正文的统计区）
 STATS_START = "<!-- VOTE_STATS_START -->"
@@ -120,8 +152,11 @@ def _match_vote_verb(head: str) -> tuple[str | None, str]:
     return None, ""
 
 
-def parse_command(body: str) -> Command:
-    """解析一条评论第一行开头的指令。只做字符串匹配与数字范围校验，不做任何求值。"""
+def parse_command(body: str, default_vote: int = 1) -> Command:
+    """解析一条评论第一行开头的指令。只做字符串匹配与数字范围校验，不做任何求值。
+
+    default_vote 来自 config.json（`default_vote`），「投票」「/vote」不写数字时用它。
+    """
     line = _first_line(body)
     if not line:
         return Command(kind=None)
@@ -141,7 +176,7 @@ def parse_command(body: str) -> Command:
             first_arg = sub[0] if sub else ""
             rest = sub[1].strip() if len(sub) > 1 else ""
             if not first_arg:
-                return Command(kind="vote", amount=DEFAULT_VOTE, text="", raw=line)
+                return Command(kind="vote", amount=default_vote, text="", raw=line)
             if not _DIGITS_RE.match(first_arg):
                 # /vote 2.5、/vote -1、/vote abc、/vote 2abc、/vote $(...) 一律判非法，不记账、不执行。
                 return Command(kind="vote", amount=0, text=tail, error="参数不合法（要 1–3 的整数）", raw=line)
@@ -205,7 +240,9 @@ class Claim:
     confirmed: bool = False
     extended: bool = False
     status: str = "active"  # active / expired / released
-    last_progress_at: str = ""
+    last_progress_at: str = ""  # 锁定期内导演本人最近一次「明确进度」评论时间
+    last_delivery_at: str = ""  # 其中含 样片/成片/试映/首帧/交付 字样的最近一次
+    confirmed_at: str = ""
 
 
 @dataclass
@@ -251,11 +288,17 @@ class ProposalState:
         return sum(1 for v in self.voters.values() if any(n > 0 for n in v.values()))
 
     def claim_status(self, now: str | datetime) -> str | None:
-        """按 now 判定认领状态：None（无认领）/ active / expired / released。纯判定，不写回。"""
+        """按 now 判定认领状态：None（无认领）/ active / expired / released。纯判定，不写回。
+
+        已 `/confirm` 或锁定期内有过「明确进度/交付」评论的认领不会被判过期（由主理人 `/release` 管理）；
+        没有进度、也没确认的认领，过了截止时间才算 expired。
+        """
         if not self.claim:
             return None
         if self.claim.status != "active":
             return self.claim.status
+        if self.claim.confirmed or self.claim.last_progress_at:
+            return "active"
         if parse_dt(now) > parse_dt(self.claim.deadline):
             return "expired"
         return "active"
@@ -348,7 +391,7 @@ class Ledger:
         created = parse_dt(comment.created_at)
         self._mark_seen(comment.author, created)
 
-        cmd = parse_command(comment.body)
+        cmd = parse_command(comment.body, self.cfg.default_vote)
         if cmd.kind is None:
             self._note_progress(state, comment)
             return Receipt(proposal, comment.id, comment.author, "none", "info", "")
@@ -472,34 +515,42 @@ class Ledger:
         if not self.cfg.is_maintainer(comment.author):
             return self._record(state, Receipt(state.number, comment.id, comment.author, "confirm", "rejected",
                                "没记上：只有主理人可以确认认领。"))
+        # 先按确认时间清一次到期：已过期又没进度的认领不能再确认。
+        self.apply_expiry(created, only=state.number)
         cur = state.claim
         if not cur or cur.status != "active":
             return self._record(state, Receipt(state.number, comment.id, comment.author, "confirm", "rejected",
-                               "没记上：目前没有进行中的认领。"))
+                               "没记上：目前没有进行中的认领（已到期释放的认领不能补确认）。"))
         if cur.director.lower() != cmd.target.lower():
             return self._record(state, Receipt(state.number, comment.id, comment.author, "confirm", "rejected",
                                f"没记上：当前认领人是 @{cur.director}，不是 @{cmd.target}。"))
         cur.confirmed = True
+        cur.confirmed_at = created.isoformat()
         state.claim_history.append({"director": cur.director, "action": "confirm", "at": created.isoformat(), "comment_id": comment.id})
         return self._record(state, Receipt(state.number, comment.id, comment.author, "confirm", "ok",
-                           f"主理人已确认 @{cur.director} 为导演，提案进入「{STATUS_CLAIMED}」。"))
+                           f"主理人已确认 @{cur.director} 为导演，提案进入「{STATUS_CLAIMED}」。确认后不再受 {self.cfg.claim_lock_days} 天锁定期自动释放约束，改由主理人 /release 管理。"))
 
     def _handle_extend(self, state: ProposalState, comment: Comment, created: datetime) -> Receipt:
         if not self.cfg.is_maintainer(comment.author):
             return self._record(state, Receipt(state.number, comment.id, comment.author, "extend", "rejected",
                                "没记上：只有主理人可以批准顺延。"))
+        # 先按批准时间清一次到期：已过期释放的认领不能再顺延。
+        self.apply_expiry(created, only=state.number)
         cur = state.claim
         if not cur or cur.status != "active":
             return self._record(state, Receipt(state.number, comment.id, comment.author, "extend", "rejected",
-                               "没记上：目前没有进行中的认领。"))
+                               "没记上：目前没有进行中的认领（已到期释放的认领不能再顺延）。"))
         if cur.extended:
             return self._record(state, Receipt(state.number, comment.id, comment.author, "extend", "rejected",
                                f"没记上：@{cur.director} 这次认领已经顺延过一次，不能再顺延。"))
         cur.extended = True
-        cur.deadline = (created + timedelta(days=self.cfg.claim_extension_days)).isoformat()
+        # 顺延基准：从「原截止时间」与「批准时间」中较晚的那个往后加顺延天数，
+        # 提前批准不会反而缩短截止（例如第 2 天批准：原截止第 7 天 → 第 14 天）。
+        base = max(created, parse_dt(cur.deadline))
+        cur.deadline = (base + timedelta(days=self.cfg.claim_extension_days)).isoformat()
         state.claim_history.append({"director": cur.director, "action": "extend", "at": created.isoformat(), "comment_id": comment.id})
         return self._record(state, Receipt(state.number, comment.id, comment.author, "extend", "ok",
-                           f"已批准 @{cur.director} 顺延 {self.cfg.claim_extension_days} 天，新截止 {parse_dt(cur.deadline).strftime('%Y-%m-%d %H:%M')}（北京时间）。"))
+                           f"已批准 @{cur.director} 顺延 {self.cfg.claim_extension_days} 天，新截止 {parse_dt(cur.deadline).strftime('%Y-%m-%d %H:%M')}（北京时间，从原截止时间起算）。"))
 
     def _handle_release(self, state: ProposalState, comment: Comment, created: datetime) -> Receipt:
         if not self.cfg.is_maintainer(comment.author):
@@ -515,22 +566,44 @@ class Ledger:
                            f"主理人已释放 @{cur.director} 的认领，提案释放回池。"))
 
     def _note_progress(self, state: ProposalState, comment: Comment) -> None:
-        """认领期间导演自己的普通评论记为一次「明确进度」（只记录，不自动延长锁定）。"""
+        """锁定期内导演自己的普通评论：如果含「明确进度/交样片」字样（或贴了链接），
+        记为一次有效进度。有了有效进度的认领不再被每日 cron 自动释放（由主理人 /release 管理）。"""
         cur = state.claim
-        if cur and cur.status == "active" and cur.director == comment.author:
-            cur.last_progress_at = parse_dt(comment.created_at).isoformat()
-            state.progress_notes.append({"at": cur.last_progress_at, "comment_id": comment.id})
+        if not cur or cur.status != "active" or cur.director != comment.author:
+            return
+        at = parse_dt(comment.created_at)
+        if at < parse_dt(cur.opened_at) or at > parse_dt(cur.deadline):
+            return  # 只认锁定期内的评论
+        if not looks_like_progress(comment.body):
+            return
+        cur.last_progress_at = at.isoformat()
+        if looks_like_delivery(comment.body):
+            cur.last_delivery_at = cur.last_progress_at
+        state.progress_notes.append({"at": cur.last_progress_at, "comment_id": comment.id})
 
     # ---------- 到期清理（每日 cron / workflow_dispatch） ----------
+    @staticmethod
+    def claim_past_due(cur: Claim, now: datetime) -> bool:
+        """认领是否属于「到期未交样片或明确进度」：过了截止时间，且既没确认、也没有效进度。"""
+        return (
+            cur.status == "active"
+            and not cur.confirmed
+            and not cur.last_progress_at
+            and now > parse_dt(cur.deadline)
+        )
+
     def apply_expiry(self, now: str | datetime, only: int | None = None) -> list[dict[str, Any]]:
-        """释放到期未交的认领。返回本次释放的记录。"""
+        """只释放「到期未交样片或明确进度」的认领。返回本次释放的记录。
+
+        已 `/confirm` 的（制作期）与锁定期内发过有效进度评论的认领不会被自动释放。
+        """
         now_dt = parse_dt(now)
         released: list[dict[str, Any]] = []
         for state in self.proposals.values():
             if only is not None and state.number != only:
                 continue
             cur = state.claim
-            if cur and cur.status == "active" and now_dt > parse_dt(cur.deadline):
+            if cur and self.claim_past_due(cur, now_dt):
                 cur.status = "expired"
                 entry = {"proposal": state.number, "director": cur.director, "at": now_dt.isoformat()}
                 state.claim_history.append({"director": cur.director, "action": "expired", "at": now_dt.isoformat()})
@@ -576,11 +649,13 @@ class Ledger:
 
     # ---------- 输出 ----------
     def desired_labels(self, state: ProposalState, now: str | datetime) -> list[str]:
-        """按当前账本，这个提案应有的「状态类 + 认领类」标签。"""
+        """按当前账本，这个提案应有的「状态类 + 认领类」标签。
+
+        门槛看「有效券数」= 全周期累计投出且未撤回的券（total_all_seasons）：
+        已投出的券跨季不清零，换季不掉回征集中；只有撤回会让券数下降。
+        """
         now_dt = parse_dt(now)
-        day = beijing_date(now_dt)
-        season = self.cfg.season_index(day)
-        total = state.total_in_season(season) if season >= 0 else 0
+        total = state.total_all_seasons()
         status = next((l for l in state.labels if l in STATUS_LABELS), STATUS_COLLECTING)
         claim_state = state.claim_status(now_dt)
         confirmed_active = claim_state == "active" and state.claim is not None and state.claim.confirmed
@@ -624,6 +699,7 @@ class Ledger:
                 "labels": list(s.labels),
                 "votes_season": s.total_in_season(season),
                 "votes_all_time": s.total_all_seasons(),
+                "votes_effective": s.total_all_seasons(),  # 门槛判定用的有效券数（全周期累计、撤回扣减）
                 "distinct_voters": s.distinct_voters(),
                 "voters": {k: dict(v) for k, v in s.voters.items()},
                 "claim_status": claim_state,
@@ -635,6 +711,8 @@ class Ledger:
                     "extended": s.claim.extended,
                     "status": s.claim.status,
                     "last_progress_at": s.claim.last_progress_at,
+                    "last_delivery_at": s.claim.last_delivery_at,
+                    "confirmed_at": s.claim.confirmed_at,
                 },
                 "claim_history": s.claim_history,
             })
@@ -650,6 +728,7 @@ class Ledger:
             },
             "config": {
                 "daily_vouchers": self.cfg.daily_vouchers,
+                "default_vote": self.cfg.default_vote,
                 "vote_max_per_comment": self.cfg.vote_max_per_comment,
                 "per_proposal_vote_cap": self.cfg.per_proposal_vote_cap,
                 "threshold": self.cfg.threshold,
@@ -667,7 +746,8 @@ class Ledger:
         now_dt = parse_dt(now)
         day = beijing_date(now_dt)
         season = self.cfg.season_index(day)
-        total = state.total_in_season(season)
+        total = state.total_all_seasons()  # 有效券数：跨季保留、撤回才扣减
+        this_season = state.total_in_season(season)
         cfg = self.cfg
         pct = min(100, round(total * 100 / cfg.threshold)) if cfg.threshold else 0
         bar_len = 20
@@ -676,11 +756,16 @@ class Ledger:
         claim = state.claim
         claim_state = state.claim_status(now_dt)
         if claim and claim_state == "active":
-            claim_line = (f"导演认领中：@{claim.director}（锁定到 {parse_dt(claim.deadline).strftime('%Y-%m-%d %H:%M')} 北京时间"
-                          + ("，主理人已确认" if claim.confirmed else "，待主理人确认")
+            if claim.confirmed:
+                status_txt = f"，主理人已于 {parse_dt(claim.confirmed_at).strftime('%Y-%m-%d %H:%M') if claim.confirmed_at else '—'} 确认，制作中"
+            elif claim.last_progress_at:
+                status_txt = f"，已有明确进度（{parse_dt(claim.last_progress_at).strftime('%Y-%m-%d %H:%M')}），不再自动释放"
+            else:
+                status_txt = f"，锁定到 {parse_dt(claim.deadline).strftime('%Y-%m-%d %H:%M')} 北京时间，待主理人确认"
+            claim_line = (f"导演认领中：@{claim.director}（{status_txt}"
                           + ("，已顺延一次" if claim.extended else "") + "）")
         elif claim and claim_state == "expired":
-            claim_line = f"上一任认领（@{claim.director}）到期未交，已释放回池，欢迎重新认领导演。"
+            claim_line = f"上一任认领（@{claim.director}）到期未交样片或明确进度，已释放回池，欢迎重新认领导演。"
         else:
             claim_line = "暂无人认领。想当导演？评论 `/claim 制作思路 + 预计交付日期`。"
         status = next((l for l in state.labels if l in STATUS_LABELS), STATUS_COLLECTING)
@@ -688,14 +773,14 @@ class Ledger:
             STATS_START,
             "### 📊 算力券实时统计（机器人自动维护，不要手改这段）",
             "",
-            f"- 当前赛季：{cfg.season_label(day)}（还剩 {self.days_until_season_end(day)} 天）",
-            f"- 本季券数：**{total} / {cfg.threshold}**　`{bar}` {pct}%",
+            f"- 当前赛季：{cfg.season_label(day)}（还剩 {self.days_until_season_end(day)} 天；换季只清未投出的余额，已投出的券不清零）",
+            f"- 有效券数：**{total} / {cfg.threshold}**　`{bar}` {pct}%（本季新投 {this_season} 张）",
             f"- 门槛：{cfg.threshold} 券（达到后进入「冲刺开机」候选；还要有人认领 + 主理人审核 + 当月名额）",
             f"- 投票人数：{state.distinct_voters()} 人",
             f"- 认领：{claim_line}",
             f"- 状态：{status}",
             "",
-            "指令：`/vote 2`（投 1–3 张）/ `投票`（投 1 张）/ `/unvote`（撤回本季在本提案的券）/ `/claim`（认领导演）/ `/unclaim`（放弃认领）。",
+            f"指令：`/vote 2`（投 1–{cfg.vote_max_per_comment} 张）/ `投票`（默认投 {cfg.default_vote} 张）/ `/unvote`（撤回本季在本提案的券）/ `/claim`（认领导演）/ `/unclaim`（放弃认领）。",
             "算力券只是喜爱程度的票数，不是钱，不能充值、提现或转让。",
             STATS_END,
         ]

@@ -10,6 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _util import CFG, FIXTURES, ROOT  # noqa: E402
 
 from scripts import votes as V  # noqa: E402
+from scripts.config import parse_dt  # noqa: E402
+
+
+def parse_ref_date():
+    """data/ledger.json 基线用的参考时间（2026-12-31，S13 内）。"""
+    return parse_dt("2026-12-31T12:00:00+08:00").date()
 
 
 class TestDataFiles(unittest.TestCase):
@@ -35,7 +41,14 @@ class TestDataFiles(unittest.TestCase):
         self.assertEqual(snap["threshold"], CFG.threshold)
         self.assertEqual(snap["monthly_slots"], CFG.monthly_slots)
         for key, val in snap["config"].items():
-            self.assertEqual(val, getattr(CFG, key), key)
+            expected = getattr(CFG, key)
+            if hasattr(expected, "isoformat"):
+                expected = expected.isoformat()
+            self.assertEqual(val, expected, key)
+        self.assertEqual(snap["config"]["default_vote"], CFG.default_vote)
+        # 快照顶层也带规则数值（没有 config 字段时展厅用它们）
+        self.assertEqual(snap["daily_vouchers"], CFG.daily_vouchers)
+        self.assertEqual(snap["claim_lock_days"], CFG.claim_lock_days)
 
     def test_releases_json_is_valid(self):
         rel = json.loads((ROOT / "data" / "releases.json").read_text(encoding="utf-8"))
@@ -51,7 +64,7 @@ class TestDataFiles(unittest.TestCase):
                 self.assertIn("author", c)
                 self.assertIn("body", c)
                 self.assertIn("created_at", c)
-        # fixture 对应的演示账本与重新回放的结果一致
+        # fixture 对应的演示账本与重新回放的结果一致（ledger-demo.json 是生成物，见下）
         ledger = V.Ledger.from_issues(CFG, raw["issues"], raw["now"])
         ledger.apply_expiry(raw["now"])
         demo = json.loads((FIXTURES / "ledger-demo.json").read_text(encoding="utf-8"))
@@ -60,6 +73,24 @@ class TestDataFiles(unittest.TestCase):
             json.dumps(ledger.to_dict(raw["now"]), ensure_ascii=False, sort_keys=True),
             json.dumps(demo, ensure_ascii=False, sort_keys=True),
         )
+
+    def test_ledger_json_baseline_exists_and_matches_empty_ledger(self):
+        # B2：仓库里要有 data/ledger.json；建仓基线 = 空账本（还没有提案 Issue 评论）
+        path = ROOT / "data" / "ledger.json"
+        self.assertTrue(path.exists(), "data/ledger.json 基线缺失")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["proposals"], [])
+        self.assertEqual(data["config"]["threshold"], CFG.threshold)
+        self.assertEqual(data["config"]["default_vote"], CFG.default_vote)
+        self.assertEqual(data["season"]["label"], CFG.season_label(parse_ref_date()))
+        self.assertEqual(data["config"]["daily_vouchers"], CFG.daily_vouchers)
+        self.assertEqual(data["config"]["default_vote"], CFG.default_vote)
+        # 结构字段与线上生成的账本一致（用 fixture 回放结果对照顶层键）
+        live = V.Ledger.from_issues(CFG, [], raw_now := "2026-12-31T12:00:00+08:00").to_dict(raw_now)
+        self.assertEqual(sorted(data.keys()), sorted(live.keys()))
+        self.assertEqual(sorted(data["config"].keys()), sorted(live["config"].keys()))
+        self.assertEqual(sorted(data["season"].keys()), sorted(live["season"].keys()))
 
     def test_catalog_covers_seed_dirs(self):
         cat = json.loads((ROOT / "scripts" / "proposals_catalog.json").read_text(encoding="utf-8"))

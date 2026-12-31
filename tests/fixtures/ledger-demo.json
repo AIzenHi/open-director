@@ -10,6 +10,7 @@
   },
   "config": {
     "daily_vouchers": 3,
+    "default_vote": 1,
     "vote_max_per_comment": 3,
     "per_proposal_vote_cap": 20,
     "threshold": 50,
@@ -30,6 +31,7 @@
       ],
       "votes_season": 54,
       "votes_all_time": 54,
+      "votes_effective": 54,
       "distinct_voters": 15,
       "voters": {
         "alice-p12": {
@@ -86,7 +88,9 @@
         "confirmed": false,
         "extended": false,
         "status": "released",
-        "last_progress_at": ""
+        "last_progress_at": "",
+        "last_delivery_at": "",
+        "confirmed_at": ""
       },
       "claim_history": [
         {
@@ -113,6 +117,7 @@
       ],
       "votes_season": 22,
       "votes_all_time": 22,
+      "votes_effective": 22,
       "distinct_voters": 2,
       "voters": {
         "bob-p13": {
@@ -130,7 +135,9 @@
         "confirmed": false,
         "extended": false,
         "status": "active",
-        "last_progress_at": ""
+        "last_progress_at": "",
+        "last_delivery_at": "",
+        "confirmed_at": ""
       },
       "claim_history": [
         {
@@ -162,6 +169,7 @@
       ],
       "votes_season": 4,
       "votes_all_time": 4,
+      "votes_effective": 4,
       "distinct_voters": 2,
       "voters": {
         "bob-p14": {
@@ -179,7 +187,9 @@
         "confirmed": true,
         "extended": false,
         "status": "active",
-        "last_progress_at": ""
+        "last_progress_at": "",
+        "last_delivery_at": "",
+        "confirmed_at": "2026-12-28T16:00:00+08:00"
       },
       "claim_history": [
         {
@@ -206,6 +216,7 @@
       ],
       "votes_season": 50,
       "votes_all_time": 50,
+      "votes_effective": 50,
       "distinct_voters": 13,
       "voters": {
         "alice-p15": {
@@ -262,6 +273,7 @@
       ],
       "votes_season": 2,
       "votes_all_time": 2,
+      "votes_effective": 2,
       "distinct_voters": 1,
       "voters": {
         "dave-p16": {
@@ -276,7 +288,9 @@
         "confirmed": false,
         "extended": false,
         "status": "expired",
-        "last_progress_at": ""
+        "last_progress_at": "",
+        "last_delivery_at": "",
+        "confirmed_at": ""
       },
       "claim_history": [
         {

@@ -2,6 +2,10 @@ name: 算力券账本
 
 # 评论事件记账 + 每日清理到期认领 + 手动全量重建。
 # 注意：本工作流只解析固定指令（见 scripts/votes.py），绝不执行评论里的任何代码或 shell。
+# 评论事件与每日 cron 走同一条「全局回放」路径：拉取全部带「提案」标签的 Issue 评论重建账本，
+# 所以同一个人同一天在不同提案下投票共用一份每日余额；写 data/ledger.json 与 data/snapshot.json
+# （内容没变不提交），数据有变化时用 workflow_dispatch 显式触发 pages.yml 重建展厅
+# （GITHUB_TOKEN 提交带 [skip ci]，不会触发 push 类工作流，所以必须显式 dispatch）。
 
 on:
   issue_comment:
@@ -12,9 +16,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
+  contents: write   # 读仓库并提交 data/ledger.json、data/snapshot.json
+  issues: write     # 写 Issue 统计区、标签、回执评论、reaction
   pull-requests: read
+  actions: write    # 只用于 POST /actions/workflows/pages.yml/dispatches 触发展厅重建
 
 concurrency:
   # 同一时间只跑一个账本任务，避免同一条评论被并发处理两遍
@@ -46,3 +51,4 @@ jobs:
 
       # 账本/快照由 Contents API 直接提交（提交信息带 [skip ci]，且本工作流不监听 push），
       # 不依赖 checkout 的工作区，所以这里不做 git commit。
+      # 数据有变化时由 scripts/update_ledger.py 调 workflow_dispatch 触发 pages.yml。

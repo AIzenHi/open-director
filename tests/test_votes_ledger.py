@@ -110,6 +110,20 @@ class TestVoucherDaily(unittest.TestCase):
         self.assertEqual(ledger.proposals[n].total_in_season(CFG.season_index(parse_dt(day(29)).date())), 0)
         self.assertEqual(ledger.proposals[n].total_all_seasons(), 3)
 
+    def test_threshold_and_sprint_survive_season_rollover(self):
+        # N2：已投出的券跨季保留，换季第一天不会把已达门槛的提案打回征集中
+        ledger, n = new_ledger()
+        fill_to_50(self, ledger, n, prefix="s")
+        state = ledger.proposals[n]
+        state.labels = ["提案", STATUS_SPRINT]
+        self.assertEqual(ledger.desired_labels(state, day(31, 23)), [STATUS_SPRINT])
+        # 2027-01-04 是 S14 第一天：本季新投 = 0，但有效券数仍 51 → 仍是冲刺开机
+        s14 = "2027-01-04T09:00:00+08:00"
+        self.assertEqual(state.total_in_season(CFG.season_index(parse_dt(s14).date())), 0)
+        self.assertGreaterEqual(state.total_all_seasons(), CFG.threshold)
+        self.assertEqual(ledger.desired_labels(state, s14), [STATUS_SPRINT])
+        self.assertEqual(ledger.label_changes(state, s14), {"add": [], "remove": []})
+
     def test_season_rollover_clears_unspent_balance_not_cast_votes(self):
         ledger, n = new_ledger()
         vote(ledger, n, "eve", "/vote 2", day(31, 9))  # S13 最后一天投 2 张
@@ -165,14 +179,14 @@ class TestIdempotency(unittest.TestCase):
         self.assertEqual(p12["votes_season"], 54)
 
 
-class TestStatusLabels(unittest.TestCase):
-    def _fill_to_50(self, ledger: Ledger, n: int, prefix: str = "u") -> None:
-        """用 17 个不同用户把提案顶到 50+ 券（每人 3 张，够 50）。"""
-        # 每人第一天（28 号）3 张 + 第二天 3 张；这里简化：17 人 × 3 张 = 51 张
-        for i in range(17):
-            r = vote(ledger, n, f"{prefix}{i}", "/vote 3", day(28, 9, i))
-            self.assertEqual(r.counted, 3, f"user {i}: {r.message}")
+def fill_to_50(tc: unittest.TestCase, ledger: Ledger, n: int, prefix: str = "u") -> None:
+    """用 17 个不同用户把提案顶到 50+ 券（每人 3 张 = 51 张）。"""
+    for i in range(17):
+        r = vote(ledger, n, f"{prefix}{i}", "/vote 3", day(28, 9, i))
+        tc.assertEqual(r.counted, 3, f"user {i}: {r.message}")
 
+
+class TestStatusLabels(unittest.TestCase):
     def test_50_vouchers_triggers_sprint_label(self):
         ledger, n = new_ledger()
         for i in range(16):
@@ -189,7 +203,7 @@ class TestStatusLabels(unittest.TestCase):
 
     def test_sprint_drops_back_when_votes_withdrawn(self):
         ledger, n = new_ledger()
-        self._fill_to_50(ledger, n)
+        fill_to_50(self, ledger, n)
         state = ledger.proposals[n]
         state.labels = ["提案", STATUS_SPRINT]
         self.assertEqual(ledger.desired_labels(state, NOW), [STATUS_SPRINT])
@@ -200,7 +214,7 @@ class TestStatusLabels(unittest.TestCase):
 
     def test_never_auto_changes_claimed(self):
         ledger, n = new_ledger(labels=["提案", STATUS_CLAIMED])
-        self._fill_to_50(ledger, n)
+        fill_to_50(self, ledger, n)
         state = ledger.proposals[n]
         self.assertEqual(state.total_in_season(CFG.season_index(parse_dt(NOW).date())) >= CFG.threshold, True)
         ch = ledger.label_changes(state, NOW)
@@ -210,12 +224,12 @@ class TestStatusLabels(unittest.TestCase):
     def test_never_auto_changes_screening_released_rejected(self):
         for manual in (STATUS_SCREENING, STATUS_RELEASED, STATUS_REJECTED):
             ledger, n = new_ledger(labels=["提案", manual])
-            self._fill_to_50(ledger, n, prefix=manual)
+            fill_to_50(self, ledger, n, prefix=manual)
             self.assertEqual(ledger.label_changes(ledger.proposals[n], NOW), {"add": [], "remove": []}, manual)
 
     def test_unrelated_labels_untouched(self):
         ledger, n = new_ledger(labels=["提案", "难度:高", "认领招募", STATUS_COLLECTING])
-        self._fill_to_50(ledger, n)
+        fill_to_50(self, ledger, n)
         ch = ledger.label_changes(ledger.proposals[n], NOW)
         self.assertEqual(ch, {"add": [STATUS_SPRINT], "remove": [STATUS_COLLECTING]})
 
@@ -223,7 +237,7 @@ class TestStatusLabels(unittest.TestCase):
         ledger, n = new_ledger(labels=["提案", STATUS_DORMANT])
         vote(ledger, n, "x", "/vote 1", day(28))
         self.assertEqual(ledger.desired_labels(ledger.proposals[n], NOW), [STATUS_DORMANT])
-        self._fill_to_50(ledger, n, prefix="w")
+        fill_to_50(self, ledger, n, prefix="w")
         self.assertEqual(ledger.desired_labels(ledger.proposals[n], NOW), [STATUS_SPRINT])
 
     def test_stats_block_preserves_user_text(self):
@@ -290,14 +304,83 @@ class TestClaimLock(unittest.TestCase):
         actions = [h["action"] for h in ledger.proposals[n].claim_history]
         self.assertEqual(actions, ["claim", "expired", "claim"])
 
-    def test_progress_comment_does_not_auto_extend_beyond_lock(self):
+    def test_progress_comment_protects_claim_from_expiry(self):
+        # B3：锁定期内交过「明确进度」的认领，过了截止时间也不被自动释放
         ledger, n = new_ledger()
         vote(ledger, n, "director1", "/claim 7 天交", day(20, 10))
         vote(ledger, n, "director1", "进度：分镜画完一半了", day(25, 10))
-        self.assertEqual(ledger.proposals[n].claim.last_progress_at, day(25, 10))
-        self.assertEqual(ledger.proposals[n].claim.deadline, day(27, 10))
+        claim = ledger.proposals[n].claim
+        self.assertEqual(claim.last_progress_at, day(25, 10))
+        self.assertEqual(claim.last_delivery_at, "")  # 「进度」不算交样片
+        self.assertEqual(claim.deadline, day(27, 10))  # 截止时间不变
+        self.assertEqual(ledger.apply_expiry(day(28)), [])  # 不释放
+        self.assertEqual(claim.status, "active")
+        self.assertEqual(ledger.proposals[n].claim_status(day(28)), "active")
+        self.assertIn(CLAIM_LABEL, ledger.desired_labels(ledger.proposals[n], day(28)))
+        # 过很久也不再自动释放（由主理人 /release 管理）
+        self.assertEqual(ledger.apply_expiry(day(31)), [])
+        self.assertEqual(claim.status, "active")
+
+    def test_chatter_without_progress_keyword_does_not_protect(self):
+        # 只发一句「早」不算明确进度：到期照样释放
+        ledger, n = new_ledger()
+        vote(ledger, n, "director1", "/claim 7 天交", day(20, 10))
+        vote(ledger, n, "director1", "早", day(25, 10))
+        self.assertEqual(ledger.proposals[n].claim.last_progress_at, "")
         released = ledger.apply_expiry(day(28))
         self.assertEqual(len(released), 1)
+        self.assertEqual(ledger.proposals[n].claim.status, "expired")
+
+    def test_delivery_comment_records_last_delivery(self):
+        ledger, n = new_ledger()
+        vote(ledger, n, "director1", "/claim 7 天交", day(20, 10))
+        vote(ledger, n, "director1", "样片链接：https://example.com/demo.mp4 请主理人过目", day(24, 10))
+        claim = ledger.proposals[n].claim
+        self.assertEqual(claim.last_progress_at, day(24, 10))
+        self.assertEqual(claim.last_delivery_at, day(24, 10))
+        self.assertEqual(ledger.apply_expiry(day(28)), [])
+
+    def test_other_people_comments_do_not_count_as_director_progress(self):
+        ledger, n = new_ledger()
+        vote(ledger, n, "director1", "/claim 7 天交", day(20, 10))
+        vote(ledger, n, "randomvoter", "进度不错，加油", day(25, 10))
+        self.assertEqual(ledger.proposals[n].claim.last_progress_at, "")
+        self.assertEqual(len(ledger.apply_expiry(day(28))), 1)
+
+    def test_progress_outside_lock_window_does_not_count(self):
+        ledger, n = new_ledger()
+        vote(ledger, n, "director1", "/claim 7 天交", day(20, 10))  # 截止 12-27 10:00
+        # 截止之后才发的进度评论不能算进锁定期进度，也不能「复活」已经过期的认领
+        vote(ledger, n, "director1", "进度：补上样片链接 https://example.com/x", day(27, 12))
+        self.assertEqual(ledger.proposals[n].claim.last_progress_at, "")
+        self.assertEqual(ledger.proposals[n].claim_status(day(27, 12)), "expired")
+        self.assertEqual(len(ledger.apply_expiry(day(27, 12))), 1)
+        self.assertEqual(ledger.proposals[n].claim.status, "expired")
+
+    def test_confirmed_claim_is_not_auto_released(self):
+        # B3：主理人 /confirm 后的认领不再受 7 天锁定期自动释放约束
+        ledger, n = new_ledger()
+        vote(ledger, n, "sam", "/claim 霓虹赛博风，10 天交", day(20, 15))
+        self.assertEqual(vote(ledger, n, "AIzenHi", "/confirm @sam 方案靠谱", day(21, 10)).status, "ok")
+        claim = ledger.proposals[n].claim
+        self.assertTrue(claim.confirmed)
+        self.assertEqual(claim.confirmed_at, day(21, 10))
+        self.assertEqual(ledger.apply_expiry(day(28)), [])  # 过了原截止也不释放
+        self.assertEqual(claim.status, "active")
+        self.assertEqual(ledger.proposals[n].claim_status(day(31)), "active")
+        labels = ledger.desired_labels(ledger.proposals[n], day(31))
+        self.assertIn(STATUS_CLAIMED, labels)
+        self.assertIn(CLAIM_LABEL, labels)
+        # 只有主理人 /release 能结束
+        self.assertEqual(vote(ledger, n, "AIzenHi", "/release 项目取消", day(31)).status, "ok")
+        self.assertNotIn(CLAIM_LABEL, ledger.desired_labels(ledger.proposals[n], day(31)))
+
+    def test_expired_claim_cannot_be_confirmed_late(self):
+        ledger, n = new_ledger()
+        vote(ledger, n, "sam", "/claim 我来", day(20, 10))  # 截止 12-27 10:00，无进度
+        r = vote(ledger, n, "AIzenHi", "/confirm @sam", day(28, 10))
+        self.assertEqual(r.status, "rejected")
+        self.assertEqual(ledger.proposals[n].claim.status, "expired")
 
     def test_unclaim_and_takeover(self):
         ledger, n = new_ledger()
@@ -312,18 +395,34 @@ class TestClaimLock(unittest.TestCase):
 
     def test_one_extension_only(self):
         ledger, n = new_ledger()
-        vote(ledger, n, "director1", "/claim 我 7 天交", day(20, 10))
+        vote(ledger, n, "director1", "/claim 我 7 天交", day(20, 10))  # 原截止 12-27 10:00
         # 非主理人不能顺延
         r = vote(ledger, n, "director1", "/extend", day(25, 10))
         self.assertEqual(r.status, "rejected")
-        # 主理人顺延一次：从顺延评论起再 7 天
+        # 主理人提前批准（第 5 天）：从原截止时间起再加 7 天 → 2027-01-03 10:00（提前批准不缩水）
         r = vote(ledger, n, "AIzenHi", "/extend 再给一周", day(25, 10))
         self.assertEqual(r.status, "ok")
-        self.assertEqual(parse_dt(ledger.proposals[n].claim.deadline), parse_dt(day(25, 10)) + timedelta(days=7))
+        self.assertEqual(parse_dt(ledger.proposals[n].claim.deadline), parse_dt(day(27, 10)) + timedelta(days=7))
         self.assertTrue(ledger.proposals[n].claim.extended)
         # 第二次顺延被拒
         r = vote(ledger, n, "AIzenHi", "/extend", day(29, 10))
         self.assertEqual(r.status, "rejected")
+
+    def test_extend_after_deadline_uses_approval_time_as_base(self):
+        # 截止已过但因为有进度没被释放：主理人在截止后批准，基准取「批准时间」
+        ledger, n = new_ledger()
+        vote(ledger, n, "director1", "/claim 我 7 天交", day(20, 10))  # 原截止 12-27 10:00
+        vote(ledger, n, "director1", "进度：分镜完成 5/6", day(26, 10))
+        r = vote(ledger, n, "AIzenHi", "/extend", day(28, 10))
+        self.assertEqual(r.status, "ok")
+        self.assertEqual(parse_dt(ledger.proposals[n].claim.deadline), parse_dt(day(28, 10)) + timedelta(days=7))
+
+    def test_extend_rejected_for_already_expired_claim(self):
+        ledger, n = new_ledger()
+        vote(ledger, n, "director1", "/claim 我 7 天交", day(20, 10))
+        r = vote(ledger, n, "AIzenHi", "/extend", day(28, 10))  # 无进度已过期
+        self.assertEqual(r.status, "rejected")
+        self.assertEqual(ledger.proposals[n].claim.status, "expired")
 
     def test_confirm_by_maintainer_moves_to_claimed(self):
         ledger, n = new_ledger()

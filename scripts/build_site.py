@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.config import BEIJING, Config, load_config, parse_dt  # noqa: E402
 from scripts.votes import (  # noqa: E402
-    STATUS_CLAIMED, STATUS_COLLECTING, STATUS_DORMANT, STATUS_LABELS, STATUS_REJECTED,
+    LABEL_CLAIM_REQUEST, STATUS_CLAIMED, STATUS_COLLECTING, STATUS_DORMANT, STATUS_LABELS, STATUS_REJECTED,
     STATUS_RELEASED, STATUS_SCREENING, STATUS_SPRINT,
 )
 
@@ -256,6 +256,73 @@ def _safe_url(url: str) -> str:
     return u if re.match(r"^https?://", u, re.I) else ""
 
 
+def _snap_cfg(snapshot: dict[str, Any], key: str, cfg: Config) -> int:
+    """规则数值优先读快照里的（机器人写入时从 config.json 抄的快照），没有就用 config.json。"""
+    try:
+        v = snapshot.get(key)
+        if v is not None:
+            return int(v)
+        v = (snapshot.get("config") or {}).get(key)
+        if v is not None:
+            return int(v)
+    except (TypeError, ValueError):
+        pass
+    return int(getattr(cfg, key))
+
+
+def _norm_container(val: Any) -> tuple[list[str], list[str]]:
+    """contributors 可以是 ['a','b'] 或 [{'github':'a','type':'分镜','url':'...'}]。返回 (github 列表, 类型列表)。"""
+    users: list[str] = []
+    types: list[str] = []
+    for item in val or []:
+        if isinstance(item, dict):
+            u = str(item.get("github") or item.get("login") or "").strip().lstrip("@")
+            if u:
+                users.append(u)
+            for k in ("type", "types", "contribution"):
+                if item.get(k):
+                    types.append(str(item[k]))
+        else:
+            u = str(item).strip().lstrip("@")
+            if u:
+                users.append(u)
+    return users, types
+
+
+def _add_field_defaults(p: dict[str, Any], cfg: Config, snapshot: dict[str, Any], snap: dict[str, Any] | None, fallback_url: str) -> None:
+    """给一条提案补上展厅卡片/详情需要的统一字段。"""
+    votes = int(snap.get("votes", 0)) if snap else 0
+    issue_number = int(snap.get("issue_number", 0)) if snap else 0
+    issue_url = _safe_url(snap.get("issue_url", "")) if snap else ""
+    if not issue_url:
+        issue_url = fallback_url
+    status = snap.get("status") if snap else ""
+    if not status or status not in STATUS_LABELS:
+        status = STATUS_COLLECTING
+    claim_raw = snap.get("claim") if snap else None
+    claim = claim_raw if (isinstance(claim_raw, dict) and claim_raw.get("status", "active") == "active") else None  # 只有活跃认领才算「导演认领中」
+    labels = list(snap.get("labels", [])) if snap else []
+    users, types = _norm_container(snap.get("contributors") if snap else None)
+    p.update({
+        "votes": votes,
+        "issue_number": issue_number,
+        "issue_url": issue_url,
+        "has_issue": bool(issue_number),
+        "status": status,
+        "status_group": STATUS_GROUP.get(status, "collecting"),
+        "is_released": status == STATUS_RELEASED,
+        "is_recruiting": (LABEL_CLAIM_REQUEST in labels) or (claim is not None),
+        "claim": claim,
+        "claim_prev_status": (claim_raw.get("status", "active") if isinstance(claim_raw, dict) else ""),
+        "labels": labels,
+        "voters": int(snap.get("voters", 0)) if snap else 0,
+        "pct": min(100, round(votes * 100 / max(int(snapshot.get("threshold", cfg.threshold) or 1), 1))),
+        "palette": _poster_palette(p["title"]),
+        "contributors": users,
+        "contributor_types": types,
+    })
+
+
 def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_path: Path, catalog_path: Path, now: datetime) -> dict[str, Any]:
     files = sorted(proposals_dir.rglob("proposal.md"))
     files.sort(key=lambda p: p.parent.name)
@@ -288,19 +355,23 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
 
     season = snapshot.get("season") or {}
     threshold = int(season_threshold(snapshot, cfg))
-    monthly_slots = int((snapshot.get("config") or {}).get("monthly_slots", cfg.monthly_slots))
+    monthly_slots = int((snapshot.get("config") or {}).get("monthly_slots", snapshot.get("monthly_slots", cfg.monthly_slots)))
 
     proposals: list[dict[str, Any]] = []
+    matched_snap_ids: set[int] = set()
     for f in files:
         p = load_proposal_file(f)
         prefix = p["dir"].split("-", 1)[0]
         cat = catalog.get(p["dir"], {})
         # 匹配顺序：目录名（完整 slug）→ slug 的 3 位编号前缀（如 001-fixture 对应 001-雨的第七种写法）
         snap = snap_by_slug.get(p["dir"]) or snap_by_slug.get(p["dir"].split("-", 1)[0]) or snap_by_prefix.get(prefix) or (snap_by_number.get(int(prefix)) if prefix.isdigit() else None)
+        if snap is not None:
+            matched_snap_ids.add(id(snap))
         p = dict(p)
         p.pop("raw", None)
         p["id"] = prefix if prefix.isdigit() else p["dir"]
         p["number"] = int(prefix) if prefix.isdigit() else 0
+        p["community"] = False
         p["meta"] = dict(p["meta"])
         if cat:
             # catalog 只补缺，不覆盖 proposal.md 的内容
@@ -320,31 +391,59 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
         p["difficulty"] = diff_level
         p["license"] = p["meta"].get("授权状态", "原创")
         p["license_key"] = "original" if "原创" in p["license"] else "other"
-
-        votes = int(snap.get("votes", 0)) if snap else 0
-        issue_number = int(snap.get("issue_number", 0)) if snap else 0
-        issue_url = _safe_url(snap.get("issue_url", "")) if snap else ""
-        if not issue_url:
-            # 没有 snapshot 时：不编造链接；投票入口指向「我要提案」的 Issue 列表，并明确提示。
-            issue_url = f"{cfg.repo_url()}/issues?q=is%3Aissue+label%3A{html.escape('提案')}"
-        status = snap.get("status") if snap else ""
-        if not status or status not in STATUS_LABELS:
-            status = STATUS_COLLECTING
-        claim = snap.get("claim") if snap else None
-        p.update({
-            "votes": votes,
-            "issue_number": issue_number,
-            "issue_url": issue_url,
-            "has_issue": bool(issue_number),
-            "status": status,
-            "status_group": STATUS_GROUP.get(status, "collecting"),
-            "claim": claim if isinstance(claim, dict) else None,
-            "labels": list(snap.get("labels", [])) if snap else [],
-            "voters": int(snap.get("voters", 0)) if snap else 0,
-            "pct": min(100, round(votes * 100 / threshold)) if threshold else 0,
-            "palette": _poster_palette(p["title"]),
-        })
+        p.setdefault("rhythm", [])
+        p.setdefault("shots", [])
+        p.setdefault("style_items", [])
+        p.setdefault("story_html", "")
+        # 没有 snapshot 时：不编造链接；投票入口指向「提案」标签的 Issue 列表，并明确提示。
+        fallback = f"{cfg.repo_url()}/issues?q=is%3Aissue+label%3A{html.escape('提案')}"
+        _add_field_defaults(p, cfg, snapshot, snap, fallback)
+        p["short"] = p["hook"]
+        p["subtitle"] = f"{p['genre']} · {p['duration']}s · {p['orientation'].split('（')[0]}"
         proposals.append(p)
+
+    # ---- 社区 Issue 提案：snapshot 里有、但本地 proposals/ 没有对应目录的条目 ----
+    community: list[dict[str, Any]] = []
+    for snap in snapshot.get("proposals", []):
+        if id(snap) in matched_snap_ids:
+            continue
+        number = int(snap.get("issue_number", 0) or 0)
+        title = str(snap.get("title", "") or f"Issue #{number}")
+        if title.startswith("提案："):
+            title = title[len("提案："):].strip() or title
+        excerpt = str(snap.get("excerpt", "") or "")
+        p = {
+            "dir": "",
+            "path": None,
+            "title": title,
+            "hook": excerpt,
+            "short": excerpt,
+            "meta": {},
+            "rhythm": [],
+            "shots": [],
+            "style_items": [],
+            "story_html": f"<p>{inline_md(excerpt)}</p>" if excerpt else "",
+            "sections": [],
+            "id": f"issue-{number}",
+            "number": 0,
+            "sort_number": 900 + number,
+            "community": True,
+            "duration": 0,
+            "orientation": "未填",
+            "orientation_key": "any",
+            "genre": "社区提案",
+            "genre_key": "other",
+            "difficulty": "未标",
+            "license": "按投稿条款（CC BY 4.0）",
+            "license_key": "original",
+            "subtitle": f"社区 Issue 提案 · #{number}" if number else "社区 Issue 提案",
+            "created_at": str(snap.get("created_at", "") or ""),
+        }
+        # 有本地目录的条目不会走到这里；fallback 指向该 Issue 本身。
+        _add_field_defaults(p, cfg, snapshot, snap, _safe_url(snap.get("issue_url", "")) or cfg.repo_url())
+        community.append(p)
+    community.sort(key=lambda x: (-x["votes"], x["id"]))
+    proposals.extend(community)
 
     # 已上映墙
     releases: list[dict[str, Any]] = []
@@ -357,11 +456,12 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
                 vid = _safe_url(str(r.get("video_url", "")))
                 if not vid:
                     continue  # 没有成片外链的不上墙
+                users, _t = _norm_container(r.get("contributors"))
                 releases.append({
                     "title": str(r.get("title", "未命名")),
                     "director": str(r.get("director", "")),
                     "proposer": str(r.get("proposer", "")),
-                    "contributors": list(r.get("contributors", [])),
+                    "contributors": users,
                     "video_url": vid,
                     "proposal": str(r.get("proposal", "")),
                     "released_at": str(r.get("released_at", "")),
@@ -371,27 +471,46 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
         except Exception:
             releases = []
 
+    season_label = str(snapshot.get("season_label") or season.get("label") or cfg.season_label(now.date()))
+    days_until_end = snapshot.get("season_days_until_end")
+    if days_until_end is None:
+        days_until_end = season.get("days_until_end", (cfg.season_end(now.date()) - now.date()).days + 1)
     season_info = {
-        "label": season.get("label") or cfg.season_label(now.date()),
-        "days_until_end": int(season.get("days_until_end", (cfg.season_end(now.date()) - now.date()).days + 1)),
+        "label": season_label,
+        "days_until_end": int(days_until_end),
         "generated_at": snapshot.get("generated_at") or "",
         "has_snapshot": bool(snapshot.get("generated_at")),
     }
-    ranked = sorted(proposals, key=lambda p: (-p["votes"], p["number"]))
+    ranked = sorted(proposals, key=lambda p: (-p["votes"], p.get("sort_number", p["number"]), p["id"]))
     sprint = [p for p in proposals if p["status_group"] == "sprint" or (p["status_group"] in ("collecting", "dormant") and p["votes"] >= threshold)]
-    sprint.sort(key=lambda p: (-p["votes"], p["number"]))
+    sprint.sort(key=lambda p: (-p["votes"], p["id"]))
     genres = []
     for p in proposals:
+        if p["community"]:
+            continue  # 社区提案统一归入「社区提案」筛选，不污染种子风格下拉
         if p["genre"] not in genres:
             genres.append(p["genre"])
+    rules = {
+        "daily_vouchers": _snap_cfg(snapshot, "daily_vouchers", cfg),
+        "default_vote": _snap_cfg(snapshot, "default_vote", cfg),
+        "vote_max_per_comment": _snap_cfg(snapshot, "vote_max_per_comment", cfg),
+        "per_proposal_vote_cap": _snap_cfg(snapshot, "per_proposal_vote_cap", cfg),
+        "claim_lock_days": _snap_cfg(snapshot, "claim_lock_days", cfg),
+        "claim_extension_days": _snap_cfg(snapshot, "claim_extension_days", cfg),
+        "season_weeks": _snap_cfg(snapshot, "season_weeks", cfg),
+        "season_days": _snap_cfg(snapshot, "season_days", cfg),
+    }
     return {
         "proposals": proposals,
+        "seed_count": len(proposals) - len(community),
+        "community_count": len(community),
         "ranked": ranked,
         "sprint": sprint,
         "genres": genres,
         "releases": releases,
         "threshold": threshold,
         "monthly_slots": monthly_slots,
+        "rules": rules,
         "season": season_info,
         "generated_at": now.isoformat(),
         "has_snapshot": season_info["has_snapshot"],
@@ -421,16 +540,19 @@ def _poster(p: dict[str, Any], size: str = "card") -> str:
     c1, c2, c3 = p["palette"]
     chars = [ch for ch in p["title"] if "\u4e00" <= ch <= "\u9fff"]
     initial = esc(chars[0] if chars else p["id"][-1:])
-    no = esc(p["id"])
-    hook_short = esc(p["hook"][:46] + ("…" if len(p["hook"]) > 46 else ""))
+    if p.get("community"):
+        no = esc(f"社区 · #{p['issue_number']}" if p.get("issue_number") else "社区提案")
+    else:
+        no = "NO." + esc(str(p["id"]))
+    hook_short = esc(p["short"][:46] + ("…" if len(p["short"]) > 46 else ""))
     return (
         f'<div class="poster poster-{size}" style="--c1:{c1};--c2:{c2};--c3:{c3};" aria-hidden="true">'
         f'<div class="poster-grain"></div>'
-        f'<div class="poster-no">NO.{no}</div>'
+        f'<div class="poster-no">{no}</div>'
         f'<div class="poster-glyph">{initial}</div>'
         f'<div class="poster-title">{esc(p["title"])}</div>'
         f'<div class="poster-hook">{hook_short}</div>'
-        f'<div class="poster-meta">{esc(p["genre"])} · {esc(p["duration"])}s · {esc(p["orientation"].split("（")[0])}</div>'
+        f'<div class="poster-meta">{esc(p["subtitle"])}</div>'
         f'<div class="poster-clap"></div>'
         f'</div>'
     )
@@ -446,7 +568,9 @@ def _status_chip(status: str) -> str:
 
 
 def _diff_chip(d: str) -> str:
-    cls = {"低": "low", "中": "mid", "高": "high"}.get(d, "mid")
+    if d not in ("低", "中", "高"):
+        return ""  # 社区提案没填难度就不显示难度角标
+    cls = {"低": "low", "中": "mid", "高": "high"}[d]
     return f'<span class="chip chip-diff-{cls}">难度:{esc(d)}</span>'
 
 
@@ -459,34 +583,34 @@ def _progress(p: dict[str, Any], threshold: int) -> str:
     )
 
 
-def render_sprint_card(p: dict[str, Any], threshold: int, cfg: Config) -> str:
+def render_sprint_card(p: dict[str, Any], threshold: int, cfg: Config, monthly_slots: int | None = None) -> str:
     claim = p.get("claim")
-    if claim and claim.get("status", "active") == "active":
+    slots = cfg.monthly_slots if monthly_slots is None else monthly_slots
+    if claim:
         claim_html = (f'<div class="claim-flag active">🎬 导演认领中：<strong>@{esc(claim.get("director", ""))}</strong>'
-                      + ("（主理人已确认）" if claim.get("confirmed") else "（待主理人确认）")
-                      + f' · 锁定到 {esc(str(claim.get("deadline", ""))[:16].replace("T", " "))}</div>')
-        claim_state = "认领中"
-    elif claim and claim.get("status") == "expired":
-        claim_html = '<div class="claim-flag expired">上一任导演到期未交，已释放回池——现在缺一位导演</div>'
-        claim_state = "缺导演"
+                      + ("（主理人已确认，制作中）" if claim.get("confirmed") else "（待主理人确认）")
+                      + (f' · 锁定到 {esc(str(claim.get("deadline", ""))[:16].replace("T", " "))}' if not claim.get("confirmed") else "")
+                      + '</div>')
+    elif p.get("claim_prev_status") == "expired":
+        claim_html = '<div class="claim-flag expired">上一任导演到期未交样片或进度，已释放回池——现在缺一位导演</div>'
     else:
         claim_html = '<div class="claim-flag open">🎬 还缺一位导演——评论 <code>/claim 制作思路 + 预计交付日期</code> 就能认领</div>'
-        claim_state = "缺导演"
     issue_link = p["issue_url"]
     vote_link = issue_link
+    genre_chip = "" if p.get("community") else f'<span class="chip">{esc(p["genre"])}</span>'
     return f"""
 <article class="sprint-card" data-id="{esc(p['id'])}">
   <div class="sprint-left">{_poster(p, "sprint")}</div>
   <div class="sprint-right">
-    <div class="sprint-tags"><span class="chip chip-sprint">🔥 冲刺开机</span>{_diff_chip(p["difficulty"])}<span class="chip">{esc(p["genre"])}</span></div>
+    <div class="sprint-tags"><span class="chip chip-sprint">🔥 冲刺开机</span>{_diff_chip(p["difficulty"])}{genre_chip}</div>
     <h3 class="sprint-title">{esc(p["title"])}</h3>
-    <p class="sprint-hook">{esc(p["hook"])}</p>
+    <p class="sprint-hook">{esc(p["short"])}</p>
     {_progress(p, threshold)}
     {claim_html}
     <div class="sprint-foot">
-      <span class="muted">门槛到了不等于自动开拍：还要有人认领 + 主理人审核 + 当月名额（{cfg.monthly_slots} 部/月）。</span>
+      <span class="muted">门槛到了不等于自动开拍：还要有人认领 + 主理人审核 + 当月名额（{slots} 部/月）。</span>
       <span class="sprint-actions">
-        <a class="btn btn-ghost" href="{esc(issue_link)}" target="_blank" rel="noopener">去提案页看分镜</a>
+        <a class="btn btn-ghost" href="{esc(issue_link)}" target="_blank" rel="noopener">{"去 Issue 看提案原文" if p.get("community") else "去提案页看分镜"}</a>
         <a class="btn btn-primary" href="{esc(vote_link)}" target="_blank" rel="noopener">投算力券</a>
       </span>
     </div>
@@ -497,38 +621,70 @@ def render_sprint_card(p: dict[str, Any], threshold: int, cfg: Config) -> str:
 def render_card(p: dict[str, Any], threshold: int, rank: int) -> str:
     claim = p.get("claim")
     claim_txt = ""
-    if claim and claim.get("status", "active") == "active":
+    if claim:
         claim_txt = f'<div class="card-claim">🎬 导演认领中：@{esc(claim.get("director", ""))}</div>'
     votes_txt = f'{p["votes"]} / {threshold} 券 · {p["voters"]} 人投过' if p["has_issue"] else f'尚无投票记录 · 门槛 {threshold} 券'
     issue_link = p["issue_url"]
-    search = f'{p["title"]} {p["hook"]} {p["genre"]} {p["orientation"]} 难度{p["difficulty"]}'.lower()
+    genre_chip = "" if p.get("community") else f'<span class="chip">{esc(p["genre"])}</span>'
+    search = f'{p["title"]} {p["short"]} {p["genre"]} {p["subtitle"]} 难度{p["difficulty"]}'.lower()
+    rank_attr = rank
+    open_label = "看详情 →" if p.get("community") else "看分镜 →"
     return f"""
-<article class="card" data-id="{esc(p['id'])}" data-status="{esc(p['status_group'])}" data-genre="{esc(p['genre'])}" data-orient="{esc(p['orientation_key'])}" data-diff="{esc(p['difficulty'])}" data-dur="{p['duration']}" data-rank="{rank}" data-votes="{p['votes']}" data-search="{esc(search)}">
+<article class="card" data-id="{esc(p['id'])}" data-status="{esc(p['status_group'])}" data-rec="{"1" if p.get("is_recruiting") else "0"}" data-released="{"1" if p.get("is_released") else "0"}" data-community="{"1" if p.get("community") else "0"}" data-genre="{esc(p['genre'])}" data-orient="{esc(p['orientation_key'])}" data-diff="{esc(p['difficulty'])}" data-dur="{p['duration']}" data-rank="{rank_attr}" data-votes="{p['votes']}" data-search="{esc(search)}">
   <div class="card-poster">{_poster(p)}</div>
   <div class="card-body">
-    <div class="card-tags">{_status_chip(p["status"])}{_diff_chip(p["difficulty"])}<span class="chip">{esc(p["genre"])}</span></div>
+    <div class="card-tags">{_status_chip(p["status"])}{_diff_chip(p["difficulty"])}{genre_chip}</div>
     <h3 class="card-title">{esc(p["title"])}</h3>
-    <p class="card-hook">{esc(p["hook"])}</p>
+    <p class="card-hook">{esc(p["short"])}</p>
     {claim_txt}
     <div class="card-progress">{_progress(p, threshold)}</div>
-    <div class="card-meta"><span>{votes_txt}</span><span>{esc(p["orientation"].split("（")[0])} · {p["duration"]}s</span></div>
+    <div class="card-meta"><span>{votes_txt}</span><span>{esc(p["subtitle"])}</span></div>
     <div class="card-actions">
       <a class="btn btn-ghost" href="{esc(issue_link)}" target="_blank" rel="noopener">{"去提案页投票" if p["has_issue"] else "去 Issue 区找它"}</a>
-      <button class="btn btn-link" type="button" data-open="{esc(p['id'])}">看分镜 →</button>
+      <button class="btn btn-link" type="button" data-open="{esc(p['id'])}">{open_label}</button>
     </div>
   </div>
 </article>"""
 
 
-def render_detail(p: dict[str, Any], threshold: int) -> str:
+def _claim_box_html(p: dict[str, Any], rules: dict[str, int]) -> str:
     claim = p.get("claim")
-    if claim and claim.get("status", "active") == "active":
-        claim_box = (f'<div class="claim-flag active">🎬 导演认领中：<strong>@{esc(claim.get("director", ""))}</strong>'
-                     + ("（主理人已确认）" if claim.get("confirmed") else "（待主理人确认）")
-                     + f' · 锁定到 {esc(str(claim.get("deadline", ""))[:16].replace("T", " "))} · 到期未交样片自动释放回池</div>')
-    else:
-        claim_box = ('<div class="claim-flag open">🎬 还没有导演认领。想拍它？去提案 Issue 评论 '
-                     '<code>/claim 制作思路 + 预计交付日期</code>，锁定 7 天。</div>')
+    lock = rules["claim_lock_days"]
+    ext = rules["claim_extension_days"]
+    if claim:
+        if claim.get("confirmed"):
+            return (f'<div class="claim-flag active">🎬 导演认领中：<strong>@{esc(claim.get("director", ""))}</strong>'
+                    f'（主理人已确认，制作中；确认后不再受 {lock} 天锁定期自动释放约束，由主理人 /release 管理）</div>')
+        if claim.get("last_progress_at"):
+            return (f'<div class="claim-flag active">🎬 导演认领中：<strong>@{esc(claim.get("director", ""))}</strong>'
+                    f'（已在锁定期内提交明确进度，不再自动释放；截止 {esc(str(claim.get("deadline", ""))[:16].replace("T", " "))}）</div>')
+        return (f'<div class="claim-flag active">🎬 导演认领中：<strong>@{esc(claim.get("director", ""))}</strong>'
+                f'（待主理人确认） · 锁定到 {esc(str(claim.get("deadline", ""))[:16].replace("T", " "))} 北京时间'
+                f' · {lock} 天内没交样片或明确进度会自动释放回池</div>')
+    if p.get("claim_prev_status") == "expired":
+        return ('<div class="claim-flag expired">上一任导演到期未交样片或明确进度，已释放回池。'
+                f'想接？去提案 Issue 评论 <code>/claim 制作思路 + 预计交付日期</code>，锁定 {lock} 天。</div>')
+    return ('<div class="claim-flag open">🎬 还没有导演认领。想拍它？去提案 Issue 评论 '
+            f'<code>/claim 制作思路 + 预计交付日期</code>，锁定 {lock} 天；主理人可再顺延一次（+{ext} 天）。</div>')
+
+
+def _contributors_html(p: dict[str, Any]) -> str:
+    users = p.get("contributors") or []
+    if not users:
+        return ('<div class="detail-block contributors"><h4>共创者名单</h4>'
+                '<p class="muted">还没有共创贡献者。分镜、台词、设定、首帧图、配乐、代码都可以用 PR 贡献——'
+                '成片片尾与这里都会署名（贡献者 + 贡献类型）。</p></div>')
+    types = p.get("contributor_types") or []
+    items = "".join(f'<li><strong>@{esc(u)}</strong></li>' for u in users)
+    extra = f'<p class="muted">贡献类型：{esc("、".join(types))}</p>' if types else ""
+    return f'<div class="detail-block contributors"><h4>共创者名单</h4><ul class="contrib-list">{items}</ul>{extra}</div>'
+
+
+def render_detail(p: dict[str, Any], threshold: int, rules: dict[str, int] | None = None) -> str:
+    rules = rules or {"daily_vouchers": 0, "default_vote": 1, "vote_max_per_comment": 0, "per_proposal_vote_cap": 0,
+                      "claim_lock_days": 7, "claim_extension_days": 7}
+    lock = rules["claim_lock_days"]
+    claim_box = _claim_box_html(p, rules)
     rhythm_html = ""
     if p["rhythm"]:
         head = list(p["rhythm"][0].keys())
@@ -561,21 +717,34 @@ def render_detail(p: dict[str, Any], threshold: int) -> str:
     meta_rows = "".join(
         f'<div class="meta-item"><span>{esc(k)}</span><strong>{esc(v)}</strong></div>' for k, v in p["meta"].items()
     )
+    if p.get("community"):
+        meta_rows = (
+            f'<div class="meta-item"><span>来源</span><strong>社区 Issue 提案 #{p.get("issue_number", "")}</strong></div>'
+            f'<div class="meta-item"><span>提案人</span><strong>@<a href="{esc(p["issue_url"])}" target="_blank" rel="noopener">去 Issue 看原文</a></strong></div>'
+            + meta_rows
+        )
     issue_link = p["issue_url"]
     story_html = p.get("story_html") or ""
+    genre_chip = "" if p.get("community") else f'<span class="chip">{esc(p["genre"])}</span>'
+    if p.get("community"):
+        tail = ('<div class="detail-block"><h4>提案全文</h4><p class="muted">这是社区成员用 Issue 模板提交的提案。'
+                '完整内容、投票与认领都在提案 Issue 里——展厅只展示标题、摘要与实时券数。</p></div>')
+    else:
+        tail = f'<div class="detail-block"><h4>最全内容</h4><p class="muted">完整设定、预算与授权状态见提案 Issue 与仓库 <code>proposals/{esc(p["dir"])}/proposal.md</code>。</p></div>'
+    contributors = _contributors_html(p)
     return f"""
 <div class="detail-head">
   <div class="detail-poster">{_poster(p, "detail")}</div>
   <div class="detail-info">
-    <div class="card-tags">{_status_chip(p["status"])}{_diff_chip(p["difficulty"])}<span class="chip">{esc(p["genre"])}</span></div>
+    <div class="card-tags">{_status_chip(p["status"])}{_diff_chip(p["difficulty"])}{genre_chip}</div>
     <h3 id="detail-title">{esc(p["title"])}</h3>
-    <p class="detail-hook">{esc(p["hook"])}</p>
+    <p class="detail-hook">{esc(p["short"])}</p>
     {_progress(p, threshold)}
     <div class="meta-grid">{meta_rows}</div>
     {claim_box}
     <div class="detail-actions">
-      <a class="btn btn-primary" href="{esc(issue_link)}" target="_blank" rel="noopener">{"去提案页投票 / 认领" if p["has_issue"] else "去 Issue 区找它"}</a>
-      <span class="muted">评论 <code>/vote 2</code> 投 1–3 张；<code>/claim</code> 认领导演；<code>/unvote</code> 撤回本季券。</span>
+      <a class="btn btn-primary" href="{esc(issue_link)}" target="_blank" rel="noopener">{"去提案 Issue 投票 / 认领" if p["has_issue"] else "去 Issue 区找它"}</a>
+      <span class="muted">评论 <code>/vote 2</code> 投 1–{rules["vote_max_per_comment"]} 张（只写 <code>投票</code> 默认 {rules["default_vote"]} 张）；<code>/claim</code> 认领导演；<code>/unvote</code> 撤回本季券。</span>
     </div>
   </div>
 </div>
@@ -583,7 +752,8 @@ def render_detail(p: dict[str, Any], threshold: int) -> str:
 {rhythm_html}
 {shots_html}
 {style_html}
-<div class="detail-block"><h4>最全内容</h4><p class="muted">完整设定、预算与授权状态见提案 Issue 与仓库 <code>proposals/{esc(p['dir'])}/proposal.md</code>。</p></div>
+{contributors}
+{tail}
 """
 
 
@@ -592,12 +762,19 @@ def render_html(data: dict[str, Any], cfg: Config) -> str:
     season = data["season"]
     sprint = data["sprint"]
     ranked = data["ranked"]
+    rules = data.get("rules") or {
+        "daily_vouchers": cfg.daily_vouchers, "default_vote": cfg.default_vote,
+        "vote_max_per_comment": cfg.vote_max_per_comment, "per_proposal_vote_cap": cfg.per_proposal_vote_cap,
+        "claim_lock_days": cfg.claim_lock_days, "claim_extension_days": cfg.claim_extension_days,
+        "season_weeks": cfg.season_weeks, "season_days": cfg.season_days,
+    }
+    slots = data["monthly_slots"]
 
-    sprint_html = "".join(render_sprint_card(p, threshold, cfg) for p in sprint) if sprint else (
+    sprint_html = "".join(render_sprint_card(p, threshold, cfg, slots) for p in sprint) if sprint else (
         '<div class="empty-card">🔥 这一季还没有冲到门槛的提案。投出你手里的算力券，把喜欢的点子顶上去。</div>'
     )
     cards_html = "".join(render_card(p, threshold, i) for i, p in enumerate(ranked))
-    details_json = json.dumps({p["id"]: render_detail(p, threshold) for p in data["proposals"]}, ensure_ascii=False).replace("</", "<\\/")
+    details_json = json.dumps({p["id"]: render_detail(p, threshold, rules) for p in data["proposals"]}, ensure_ascii=False).replace("</", "<\\/")
     genre_opts = "".join(f'<option value="{esc(g)}">{esc(g)}</option>' for g in data["genres"])
     release_cards = []
     for r in data["releases"]:
@@ -622,7 +799,6 @@ def render_html(data: dict[str, Any], cfg: Config) -> str:
                       '机器人跑过一次后这里会显示实时进度。</div>')
 
     gen = parse_dt(data["generated_at"]).strftime("%Y-%m-%d %H:%M")
-    slots = data["monthly_slots"]
     n_sprint = len(sprint)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -783,6 +959,8 @@ tr:last-child td {{ border-bottom: none; }}
 .shot-row span {{ color: var(--dim); }}
 .style-list {{ margin: 0; padding-left: 18px; color: #c8cfdd; font-size: 13px; }}
 .style-list li {{ margin-bottom: 4px; }}
+.contrib-list {{ margin: 0; padding-left: 18px; color: #c8cfdd; font-size: 13px; }}
+.contrib-list li {{ margin-bottom: 4px; }}
 /* ---- 已上映墙 ---- */
 .release-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }}
 .release-card {{ background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }}
@@ -866,7 +1044,7 @@ footer a {{ color: var(--muted); }}
 <section id="sprint"><div class="wrap">
   <div class="sec-head">
     <h2>🔥 冲刺开机</h2>
-    <span class="sub">券到门槛（{threshold} 券）的提案在这里排队。注意：<strong>门槛到了≠自动开拍</strong>，还要有人认领导演、主理人审核通过、且排得上当月名额（每月最多 {slots} 部）；没排上的保留热度进入下期。</span>
+    <span class="sub">有效券数到门槛（{threshold} 券）的提案在这里排队。注意：<strong>门槛到了≠自动开拍</strong>，还要有人认领导演、主理人审核通过、且排得上当月名额（每月最多 {slots} 部）；没排上的<strong>保留券数进入下期</strong>，不用重新拉票。已投出的券永不清零，换季也不掉冲刺。</span>
   </div>
   {sprint_html}
 </div></section>
@@ -883,14 +1061,18 @@ footer a {{ color: var(--muted); }}
       <button class="pill" data-v="sprint" type="button">🔥 冲刺开机</button>
       <button class="pill" data-v="collecting" type="button">🌱 征集中</button>
       <button class="pill" data-v="claimed" type="button">🎬 已认领</button>
+      <button class="pill" data-v="recruiting" type="button">🎬 招募导演</button>
+      <button class="pill" data-v="released" type="button">✅ 已上映</button>
       <button class="pill" data-v="dormant" type="button">💤 休眠</button>
     </div>
-    <div class="filter-row" id="f-extra">
+    <div class="filter-row" id="f-orient">
       <span class="lab">画幅</span>
       <button class="pill on" data-v="all" type="button">不限</button>
       <button class="pill" data-v="vertical" type="button">竖屏</button>
       <button class="pill" data-v="horizontal" type="button">横屏</button>
-      <span class="lab" style="margin-left:8px">难度</span>
+    </div>
+    <div class="filter-row" id="f-diff">
+      <span class="lab">难度</span>
       <button class="pill on" data-v="all" type="button">不限</button>
       <button class="pill" data-v="低" type="button">低</button>
       <button class="pill" data-v="中" type="button">中</button>
@@ -907,7 +1089,7 @@ footer a {{ color: var(--muted); }}
       <span class="filter-count" id="f-count"></span>
     </div>
   </div>
-  <div class="grid" id="grid">{cards_html}</div>
+  <div class="grid" id="grid" data-threshold="{threshold}">{cards_html}</div>
   <div class="empty-card" id="grid-empty" style="display:none;margin-top:14px">没有符合条件的提案，换个筛选试试。</div>
   <noscript><style>.filters{{display:none}}</style></noscript>
 </div></section>
@@ -926,9 +1108,9 @@ footer a {{ color: var(--muted); }}
   <div class="rules-grid">
     <div class="rule-card"><h3>🪙 算力券是什么</h3><ul>
       <li>算力券只是<strong>喜爱程度的票数</strong>：不是钱、不是币，不能充值、购买、提现、转让，也不兑换真实 GPU 算力。</li>
-      <li>每人每天（北京时间自然日）免费获得 <strong>{cfg.daily_vouchers} 张</strong>；当天没用完的留着。</li>
-      <li>单条评论投 1–{cfg.vote_max_per_comment} 张（<code>/vote 2</code> 或 <code>投票 2</code>，<code>投票</code> 默认 1 张）；每人同一提案累计最多 <strong>{cfg.per_proposal_vote_cap} 张</strong>。</li>
-      <li>每 {cfg.season_weeks} 周（{cfg.season_days} 天）一季：换季时手中<strong>未投出</strong>的余额清零，已投出的券不清零。</li>
+      <li>每人每天（北京时间自然日）免费获得 <strong>{rules["daily_vouchers"]} 张</strong>；当天没用完的留着；余额<strong>跨提案共用</strong>。</li>
+      <li>单条评论投 1–{rules["vote_max_per_comment"]} 张（<code>/vote 2</code> 或 <code>投票 2</code>，<code>投票</code> 默认 {rules["default_vote"]} 张）；每人同一提案累计最多 <strong>{rules["per_proposal_vote_cap"]} 张</strong>。</li>
+      <li>每 {rules["season_weeks"]} 周（{rules["season_days"]} 天）一季：换季只清<strong>未投出</strong>的余额；<strong>已投出的券永不清零</strong>（撤回才扣减）——门槛按有效券数算，换季不掉冲刺。</li>
       <li>撤回：<code>/unvote</code> 撤回你本季在该提案投出的券。</li>
       <li>👍 reaction 只是热度，不计券。</li>
     </ul></div>
@@ -936,11 +1118,12 @@ footer a {{ color: var(--muted); }}
       <li>算力券达到当期门槛（当前 <strong>{threshold} 券</strong>）。</li>
       <li>有人认领导演（<code>/claim 制作思路 + 预计交付日期</code>），主理人确认。</li>
       <li>主理人内容/版权审核通过，并给当月开机名额。</li>
-      <li><strong>每月开机名额有限（当前默认每月最多 {slots} 部）</strong>。门槛到了不自动欠债开拍，而是进入「待立项确认」，有档期才排产；没排上的保留热度进入下期。</li>
+      <li><strong>每月开机名额有限（当前默认每月最多 {slots} 部）</strong>。门槛到了不自动欠债开拍，而是进入「待立项确认」，有档期才排产；没排上的保留券数进入下期（已投出的券不清零，换季不掉冲刺）。</li>
     </ul></div>
     <div class="rule-card"><h3>🎬 导演认领</h3><ul>
       <li>任何人在提案 Issue 评论 <code>/claim</code>（或「认领导演」）并附一句制作思路与预计交付日期。</li>
-      <li>认领锁定期 <strong>{cfg.claim_lock_days} 天</strong>，到期未交样片或明确进度，标签自动释放回池；可顺延一次（再 {cfg.claim_extension_days} 天，主理人确认）。</li>
+      <li>认领锁定期 <strong>{rules["claim_lock_days"]} 天</strong>；到期未交样片或明确进度才自动释放回池。锁定期内发过进度/样片评论，或主理人已 <code>/confirm @导演</code> 的，不再自动释放。</li>
+      <li>可顺延一次：主理人 <code>/extend</code>，新截止 = max(批准时间, 原截止) + {rules["claim_extension_days"]} 天（再 {rules["claim_extension_days"]} 天）。</li>
       <li>多人竞争时，主理人按「方案靠谱度 + 过往成片」公开指认。</li>
       <li>成片片头/片尾、Issue、展厅页都要署：导演 + 提案人 + 共创贡献者。</li>
     </ul></div>
@@ -1004,23 +1187,10 @@ footer a {{ color: var(--muted); }}
       apply();
     }});
   }}
+  // 画幅与难度是两个独立容器，各自绑定，互不清空对方的高亮/状态。
   bindGroup('f-status', 'status');
-  bindGroup('f-extra', 'orient');
-  (function () {{
-    // f-extra 里画幅与难度两排 pill 共用容器：按位置分组
-    var box = document.getElementById('f-extra');
-    var pills = Array.prototype.slice.call(box.querySelectorAll('.pill'));
-    box.addEventListener('click', function (e) {{
-      var p = e.target.closest('.pill');
-      if (!p) return;
-      var idx = pills.indexOf(p);
-      var group = idx < 3 ? 'orient' : 'diff';
-      pills.filter(function (x) {{ return (pills.indexOf(x) < 3) === (group === 'orient'); }}).forEach(function (x) {{ x.classList.remove('on'); }});
-      p.classList.add('on');
-      state[group] = p.getAttribute('data-v');
-      apply();
-    }});
-  }})();
+  bindGroup('f-orient', 'orient');
+  bindGroup('f-diff', 'diff');
   document.getElementById('f-genre').addEventListener('change', function (e) {{ state.genre = e.target.value; apply(); }});
   document.getElementById('f-sort').addEventListener('change', function (e) {{ state.sort = e.target.value; apply(); }});
   var qTimer = null;
@@ -1034,7 +1204,15 @@ footer a {{ color: var(--muted); }}
       var ok = true;
       var st = c.getAttribute('data-status');
       if (state.status !== 'all') {{
-        ok = ok && (st === state.status || (state.status === 'sprint' && c.getAttribute('data-votes') >= {threshold} && (st === 'collecting' || st === 'dormant')));
+        if (state.status === 'recruiting') {{
+          ok = ok && c.getAttribute('data-rec') === '1';  // 招募导演：挂「认领招募」标签或有活跃认领
+        }} else if (state.status === 'released') {{
+          ok = ok && c.getAttribute('data-released') === '1';
+        }} else if (state.status === 'sprint') {{
+          ok = ok && (st === 'sprint' || (c.getAttribute('data-votes') >= {threshold} && (st === 'collecting' || st === 'dormant')));
+        }} else {{
+          ok = ok && st === state.status;
+        }}
       }}
       if (state.orient !== 'all') ok = ok && c.getAttribute('data-orient') === state.orient;
       if (state.diff !== 'all') ok = ok && c.getAttribute('data-diff') === state.diff;
@@ -1088,7 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
     index = out_dir / "index.html"
     index.write_text(html_text, encoding="utf-8", newline="\n")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
-    print(f"生成 {index}（{len(html_text.encode('utf-8'))} 字节，{len(data['proposals'])} 部提案，冲刺 {len(data['sprint'])} 部，已上映 {len(data['releases'])} 部，快照={'有' if data['has_snapshot'] else '无（离线模式）'}）")
+    print(f"生成 {index}（{len(html_text.encode('utf-8'))} 字节，{len(data['proposals'])} 部提案（种子 {data['seed_count']} + 社区 {data['community_count']}），冲刺 {len(data['sprint'])} 部，已上映 {len(data['releases'])} 部，快照={'有' if data['has_snapshot'] else '无（离线模式）'}）")
     if args.open:
         import webbrowser
         webbrowser.open(index.as_uri())

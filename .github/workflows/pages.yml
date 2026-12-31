@@ -10,6 +10,8 @@ on:
   schedule:
     # 每天北京时间 05:00 重建一次（UTC 21:00 前一天），赛季切换/时间文案会更新
     - cron: "0 21 * * *"
+  # vote-ledger.yml 写完 data/ 后用 POST /actions/workflows/pages.yml/dispatches 显式触发
+  # （机器人提交带 [skip ci]，不会触发上面的 push；workflow_dispatch 是 GITHUB_TOKEN 可触发的例外）
   workflow_dispatch:
 
 permissions:

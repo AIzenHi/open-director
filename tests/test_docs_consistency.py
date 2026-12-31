@@ -19,6 +19,7 @@ class TestConfigDefaults(unittest.TestCase):
     def test_default_values_from_spec(self):
         # 规格口径：每日 3 券、单条 1–3、单提案每人 20、门槛 50、每月 2 部、认领 7 天、4 周一季
         self.assertEqual(CFG.daily_vouchers, 3)
+        self.assertEqual(CFG.default_vote, 1)
         self.assertEqual(CFG.vote_max_per_comment, 3)
         self.assertEqual(CFG.per_proposal_vote_cap, 20)
         self.assertEqual(CFG.threshold, 50)
@@ -32,7 +33,7 @@ class TestConfigDefaults(unittest.TestCase):
         # 改 config.json 里的数字，代码读到的和文档短语都跟着变（证明没有第二处硬编码）
         import json, tempfile
         raw = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-        raw.update({"daily_vouchers": 5, "vote_max_per_comment": 4, "per_proposal_vote_cap": 25, "threshold": 60,
+        raw.update({"daily_vouchers": 5, "default_vote": 2, "vote_max_per_comment": 4, "per_proposal_vote_cap": 25, "threshold": 60,
                     "monthly_slots": 3, "claim_lock_days": 9, "claim_extension_days": 5, "season_weeks": 2, "season_days": 14})
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "config.json"
@@ -40,6 +41,7 @@ class TestConfigDefaults(unittest.TestCase):
             alt = load_config(p)
             ph = doc_phrases(alt)
             self.assertEqual(ph["daily"], "每人每天 5 张")
+            self.assertEqual(ph["default_vote"], "默认投 2 张")
             self.assertEqual(ph["per_comment"], "单条评论投 1–4 张")
             self.assertEqual(ph["cap"], "每人同一提案最多 25 张")
             self.assertEqual(ph["threshold"], "60 券")
@@ -47,16 +49,59 @@ class TestConfigDefaults(unittest.TestCase):
             self.assertEqual(ph["lock"], "9 天")
             self.assertEqual(ph["extension"], "顺延 5 天")
             self.assertEqual(ph["season"], "2 周（14 天）一季")
+            # 账本本身也用这份 config：默认票数跟着变
+            from scripts.votes import Ledger, parse_command
+            from scripts.config import parse_dt
+            ledger = Ledger(alt)
+            ledger.ensure_proposal(1, title="t", labels=["提案", "状态:征集中"])
+            from scripts.votes import Comment as _C
+            c = _C(id=1, author="u", body="投票", created_at="2026-12-31T09:00:00+08:00")
+            r = ledger.process_comment(1, c, "2026-12-31T09:10:00+08:00")
+            self.assertEqual(r.counted, 2)  # 不写数字时投 default_vote=2 张
+            self.assertEqual(parse_command("投票", alt.default_vote).amount, 2)
 
     def test_no_hardcoded_rule_numbers_in_code(self):
         # 规则数值只应出现在 config.json；脚本里不应出现「threshold = 50」这类硬编码
         import re
-        for name in ("votes.py", "config.py", "build_site.py", "update_ledger.py"):
+        for name in ("votes.py", "config.py", "build_site.py", "update_ledger.py", "init_labels.py", "init_issues.py"):
             src = (ROOT / "scripts" / name).read_text(encoding="utf-8")
             self.assertNotRegex(src, r"threshold\s*=\s*50\b", name)
             self.assertNotRegex(src, r"daily_vouchers\s*=\s*3\b", name)
             self.assertNotRegex(src, r"monthly_slots\s*=\s*2\b", name)
             self.assertNotRegex(src, r"claim_lock_days\s*=\s*7\b", name)
+            self.assertNotRegex(src, r"claim_extension_days\s*=\s*7\b", name)
+            self.assertNotRegex(src, r"DEFAULT_VOTE\s*=", name)  # 默认票数从 config.json 的 default_vote 读
+            # 展厅/机器人文案里不写死规则数字（只允许出现在注释与 data-* 解析里）
+        site_src = (ROOT / "scripts" / "build_site.py").read_text(encoding="utf-8")
+        code_only = "\n".join(l for l in site_src.splitlines() if not l.lstrip().startswith("#"))
+        for bad in ("锁定 7 天", "锁定 {7}", "默认投 1 张", "默认 1 张", "再 7 天", "免费获得 3 张", "投 1–3 张", "最多 20 张", "门槛 50"):
+            self.assertNotIn(bad, code_only, f"build_site.py 里写死了规则文案：{bad}")
+        votes_src = (ROOT / "scripts" / "votes.py").read_text(encoding="utf-8")
+        # 回执/统计区文案里不能出现写死的天数/张数（用 cfg 拼）
+        for bad in ("锁定 7 天", "再 7 天", "默认投 1 张", "每人每天 3 张"):
+            self.assertNotIn(bad, votes_src, f"votes.py 里写死了规则文案：{bad}")
+
+    def test_build_site_rule_texts_use_cfg(self):
+        # 展厅详情/底部规则里的每个规则数字都来自 rules（快照或 config），用一组改动过的 config 验证
+        import json as _json, subprocess, tempfile
+        alt = _json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        alt.update({"claim_lock_days": 11, "claim_extension_days": 3, "vote_max_per_comment": 6, "default_vote": 2,
+                    "daily_vouchers": 4, "per_proposal_vote_cap": 33, "season_weeks": 6, "season_days": 42, "monthly_slots": 3, "threshold": 77})
+        with tempfile.TemporaryDirectory() as td:
+            cp = Path(td) / "config.json"
+            cp.write_text(_json.dumps(alt, ensure_ascii=False), encoding="utf-8")
+            out = Path(td) / "_site"
+            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_site.py"), "--out", str(out),
+                                "--snapshot", str(Path(td) / "none.json"), "--config", str(cp)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(ROOT))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            h = (out / "index.html").read_text(encoding="utf-8")
+        for want in ("锁定 11 天", "再 3 天", "投 1–6 张", "默认 2 张", "免费获得 <strong>4 张</strong>", "最多 <strong>33 张</strong>",
+                     "每 6 周（42 天）一季", "每月最多 3 部", "门槛（77 券）", "77 券", "+ 3 天"):
+            self.assertIn(want, h, want)
+        # 旧的写死数字不应再出现在规则文案里
+        self.assertNotIn("锁定 7 天", h)
+        self.assertNotIn("每月最多 2 部", h)
 
 
 class TestDocsMatchConfig(unittest.TestCase):
@@ -116,6 +161,62 @@ class TestDocsMatchConfig(unittest.TestCase):
                 le = text.find("\n", m.end())
                 ctx = text[ls: le if le != -1 else len(text)]
                 self.assertTrue(any(neg in ctx for neg in ("不送", "没有", "无", "不抽", "禁", "不是", "别")), f"{name}: 可疑承诺上下文：{ctx}")
+
+    def test_n2_cross_season_wording_is_consistent(self):
+        # N2：门槛看有效券数（全周期累计、撤回才扣减），换季不掉冲刺；「本季新投」只作展示
+        for needle in [
+            "有效券数",
+            "已投出的券永不清零",
+            "换季不掉冲刺",
+            "本季新投",
+            "**保留券数进入下期**",
+        ]:
+            self.assertIn(needle, GOV, f"GOVERNANCE 缺少 N2 口径：{needle}")
+        for needle in [
+            "保留券数进入下期",
+            "已投出的券永不因换季清零",
+            "有效券数",
+            "换季只清个人手里**未投出**的余额",
+        ]:
+            self.assertIn(needle, README, f"README 缺少 N2 口径：{needle}")
+        # 旧的自相矛盾说法已删掉
+        self.assertNotIn("提案的「当前券数」按本季计", GOV)
+        self.assertNotIn("重新计提案的本季券数", GOV)
+        self.assertNotIn("保留热度进入下期", README)
+        self.assertNotIn("保留热度进入下期", GOV)
+
+    def test_command_alias_table_matches_code(self):
+        # N4/N5：指令别名全表写进 README 与 GOVERNANCE，且与 scripts/votes.py 的 COMMAND_ALIASES 一致
+        from scripts.votes import COMMAND_ALIASES
+        for kind, words in COMMAND_ALIASES:
+            for w in words:
+                self.assertIn(w, README, f"README 指令速查缺少别名 {w}（{kind}）")
+                self.assertIn(w, GOV, f"GOVERNANCE 指令表缺少别名 {w}（{kind}）")
+        # 「确认」「顺延」单独出现不是指令，文档要写清
+        self.assertIn("单独的「确认」不算指令", GOV)
+        self.assertIn("「确认」「顺延」这类日常词", README)
+        # 顺延基准写清
+        self.assertIn("max(批准时间, 原截止时间) + 7 天", GOV)
+        self.assertIn("新截止 = max(批准时间, 原截止) + 7 天", README)
+
+    def test_b3_progress_and_confirm_rules_documented(self):
+        for needle in ["什么算「明确进度」", "不自动释放的情况", "既没有确认、也没有任何有效进度",
+                       "锁定期内交过有效进度（含样片链接）的认领", "主理人已 `/confirm @导演` 的认领"]:
+            self.assertIn(needle, GOV, f"GOVERNANCE 缺少 B3 口径：{needle}")
+        for needle in ["到期**未交样片或明确进度**才自动释放", "有进度的认领不会再被自动释放", "确认后同样不再受锁定期约束"]:
+            self.assertIn(needle, README, f"README 缺少 B3 口径：{needle}")
+
+    def test_b2_ledger_and_pages_flow_documented(self):
+        for needle in ["落盘与展厅刷新", "workflow_dispatch", "内容没变不提交", "actions: write"]:
+            self.assertIn(needle, GOV, f"GOVERNANCE 缺少 B2 口径：{needle}")
+        for needle in ["workflow_dispatch", "内容有变才提交", "init_issues.py", "全局回放"]:
+            self.assertIn(needle, README, f"README 缺少 B2/初始化说明：{needle}")
+        self.assertTrue((ROOT / "data" / "ledger.json").exists())
+
+    def test_n6_no_known_typos(self):
+        p004 = (ROOT / "proposals" / "004-会唱歌的旧收音机" / "proposal.md").read_text(encoding="utf-8")
+        self.assertNotIn("旋律旋律", p004)
+        self.assertIn("旋律响起", p004)
 
     def test_seed_proposals_complete(self):
         dirs = sorted(p for p in (ROOT / "proposals").iterdir() if p.is_dir())

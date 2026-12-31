@@ -44,6 +44,7 @@ def beijing_date(value: str | datetime | date) -> date:
 @dataclass(frozen=True)
 class Config:
     daily_vouchers: int
+    default_vote: int
     vote_max_per_comment: int
     per_proposal_vote_cap: int
     threshold: int
@@ -86,6 +87,7 @@ def load_config(path: str | Path | None = None) -> Config:
     epoch = date.fromisoformat(raw["season_epoch"])
     cfg = Config(
         daily_vouchers=int(raw["daily_vouchers"]),
+        default_vote=int(raw.get("default_vote", 1)),
         vote_max_per_comment=int(raw["vote_max_per_comment"]),
         per_proposal_vote_cap=int(raw["per_proposal_vote_cap"]),
         threshold=int(raw["threshold"]),
@@ -111,6 +113,7 @@ def doc_phrases(cfg: Config) -> dict[str, str]:
     """
     return {
         "daily": f"每人每天 {cfg.daily_vouchers} 张",
+        "default_vote": f"默认投 {cfg.default_vote} 张",
         "per_comment": f"单条评论投 1–{cfg.vote_max_per_comment} 张",
         "cap": f"每人同一提案最多 {cfg.per_proposal_vote_cap} 张",
         "threshold": f"{cfg.threshold} 券",

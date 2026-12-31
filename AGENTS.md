@@ -17,7 +17,7 @@
 ## 改代码前必跑
 
 ```bash
-python -m unittest discover -s tests -v      # 全部单测
+python -m unittest discover -s tests -v      # 全部单测（Node 在时会跑 tests/js/filter_harness.js 的真实 JS 交互测试）
 python scripts/build_site.py                 # 离线构建展厅到 _site/
 python scripts/check_public_redlines.py      # 红线扫描（含 _site）
 python scripts/update_ledger.py --dry-run --fixture tests/fixtures/comments.json   # 账本模拟
@@ -26,9 +26,9 @@ python -m py_compile scripts/*.py tests/*.py
 
 ## 关键文件
 
-- `config.json`：数值唯一来源（每日 3 券、单条 1–3、单提案每人 20、门槛 50、每月 2 部、认领 7 天、顺延 7 天、4 周 28 天一季）。
-- `scripts/votes.py`：指令解析、账本回放（幂等）、余额/上限/撤回、认领锁定与释放、标签计算、统计区渲染。
-- `scripts/update_ledger.py`：GitHub API 运行入口（`--dry-run --fixture` 本地模拟；`GITHUB_EVENT_NAME` 区分评论事件与全量重建）；API 403 限流/5xx 退避重试；回执用隐藏标记去重。
+- `config.json`：数值唯一来源（每日 3 券、不写数字时默认投 1 张 `default_vote`、单条 1–3、单提案每人 20、门槛 50、每月 2 部、认领 7 天、顺延 7 天、4 周 28 天一季）。
+- `scripts/votes.py`：指令解析（别名全表见 `COMMAND_ALIASES` 与 GOVERNANCE §10）、账本回放（幂等）、余额/上限/撤回、认领锁定与释放（有明确进度评论或已 `/confirm` 的认领不自动释放）、标签计算、统计区渲染。门槛看有效券数 `total_all_seasons`（跨季保留、撤回才扣减）。
+- `scripts/update_ledger.py`：GitHub API 运行入口（`--dry-run --fixture` 本地模拟）。**评论事件与 cron 走同一条全局回放路径**（`collect_state` 拉全部「提案」Issue 评论，跨提案共用每日余额）→ `sync_all` 同步统计区/标签/回执 → 幂等写 `data/ledger.json` 与 `data/snapshot.json`（忽略 `generated_at` 比较内容）→ 内容有变时 `dispatch_pages`（`workflow_dispatch` 触发 pages.yml）。403 限流/5xx 退避重试；Contents PUT 遇 409/422 sha 冲突重读 sha 重试；回执用隐藏标记去重。
 - `scripts/build_site.py`：纯标准库生成 `_site/index.html`（读 `proposals/**/proposal.md` + `data/snapshot.json`；无快照时离线构建）。
 - `scripts/check_public_redlines.py`：红线扫描器；词表用 `\u` 转义；白名单只有：扫描器自身、`tests/test_redlines.py`、`GOVERNANCE.md` 的 `redline-allow` 区块，以及合法指令词「认领导演」。
 - `scripts/update_ledger.py` 写回的 Issue 统计区夹在 `<!-- VOTE_STATS_START -->` 与 `<!-- VOTE_STATS_END -->` 之间，不覆盖提案人原文。
@@ -37,7 +37,8 @@ python -m py_compile scripts/*.py tests/*.py
 ## 常见维护动作
 
 - 新建标签：`python scripts/init_labels.py`（需要本机 `gh` 已登录；`--dry-run` 先看命令）。
-- 认证/确认导演：主理人在提案 Issue 评论 `/confirm @用户名`；顺延 `/extend`；强制释放 `/release`。
+- 建仓后建 5 个种子提案 Issue：`python scripts/init_issues.py`（先建标签；幂等跳过已存在；正文带 `<!-- slug: … -->`，展厅据此挂票）。
+- 确认认领导演：主理人在提案 Issue 评论 `/confirm @用户名`（或「确认认领 @用户名」）；顺延 `/extend`（新截止 = max(批准时间, 原截止) + 7 天）；强制释放 `/release`。单独的「确认」「顺延」不算指令。
 - 上映回填：把成片外链、导演、提案人、贡献者写进 `data/releases.json`（`video_url` 必须是 http/https，否则不上墙）。
 - 新增种子提案：在 `proposals/` 新建 `00N-标题/proposal.md`，六段结构齐全（钩子、60 秒节奏表、6 镜头分镜、风格参考词、难度与算力点预算、授权状态），并在 `scripts/proposals_catalog.json` 增一条。
 

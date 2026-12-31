@@ -107,6 +107,18 @@ class TestCliExitCodes(unittest.TestCase):
 
 
 class TestRealRepo(unittest.TestCase):
+    def test_promo_docs_have_real_urls_and_no_placeholders(self):
+        # N1：B 站/抖音物料里必须写出真实仓库/展厅/议题地址，不再只说「见置顶」
+        for name in ("bilibili-launch.md", "douyin-launch.md"):
+            text = (ROOT / "docs" / "promo" / name).read_text(encoding="utf-8")
+            self.assertIn("https://github.com/AIzenHi/open-director", text, name)
+            self.assertIn("https://aizenhi.github.io/open-director/", text, name)
+            self.assertIn("https://github.com/AIzenHi/open-director/issues", text, name)
+            self.assertNotIn("链接见评论区置顶。", text, name)
+            self.assertNotIn("链接见置顶", text.replace("评论区置顶", ""), name)
+            self.assertNotIn("链接放评论区", text, name)
+            self.assertGreaterEqual(text.count("https://aizenhi.github.io/open-director/"), 3, name)
+
     def test_repo_itself_is_clean(self):
         r = _run(["--root", str(ROOT)])
         self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[:2000])

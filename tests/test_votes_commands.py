@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _util import CFG  # noqa: E402
 
-from scripts.votes import DEFAULT_VOTE, parse_command  # noqa: E402
+from scripts.votes import COMMAND_ALIASES, parse_command  # noqa: E402
 
 
 class TestVoteParsing(unittest.TestCase):
@@ -20,14 +20,46 @@ class TestVoteParsing(unittest.TestCase):
         c = parse_command("投票 2")
         self.assertEqual((c.kind, c.amount, c.error), ("vote", 2, ""))
 
-    def test_bare_chinese_vote_defaults_to_one(self):
-        c = parse_command("投票")
-        self.assertEqual((c.kind, c.amount), ("vote", DEFAULT_VOTE))
-        self.assertEqual(DEFAULT_VOTE, 1)
+    def test_bare_chinese_vote_defaults_to_config_default(self):
+        c = parse_command("投票", CFG.default_vote)
+        self.assertEqual((c.kind, c.amount), ("vote", CFG.default_vote))
+        self.assertEqual(CFG.default_vote, 1)
 
-    def test_bare_slash_vote_defaults_to_one(self):
-        c = parse_command("/vote")
-        self.assertEqual((c.kind, c.amount), ("vote", 1))
+    def test_bare_slash_vote_defaults_to_config_default(self):
+        c = parse_command("/vote", CFG.default_vote)
+        self.assertEqual((c.kind, c.amount), ("vote", CFG.default_vote))
+
+    def test_default_vote_comes_from_config_not_hardcoded(self):
+        # 解析层不写死默认票数：传入多少就用多少（账本层用 cfg.default_vote 传进来）
+        self.assertEqual(parse_command("投票", 2).amount, 2)
+        self.assertEqual(parse_command("/vote", 3).amount, 3)
+        self.assertEqual(parse_command("投票2", 1).amount, 2)  # 显式数字不受默认值影响
+
+    def test_command_alias_table_matches_parser(self):
+        table = dict(COMMAND_ALIASES)
+        self.assertEqual(set(table), {"vote", "unvote", "claim", "unclaim", "confirm", "extend", "release"})
+        self.assertEqual(table["vote"], ("/vote", "投票"))
+        self.assertEqual(table["unvote"], ("/unvote", "撤回投票"))
+        self.assertEqual(table["claim"], ("/claim", "认领导演"))
+        self.assertEqual(table["unclaim"], ("/unclaim", "放弃认领"))
+        self.assertEqual(table["confirm"], ("/confirm", "确认认领"))
+        self.assertEqual(table["extend"], ("/extend", "顺延认领"))
+        self.assertEqual(table["release"], ("/release", "释放认领"))
+        # 别名表里的每个词都能解析成对应指令（带参数）
+        for kind, words in COMMAND_ALIASES:
+            for w in words:
+                body = f"{w} 2" if kind == "vote" else (f"{w} @sam" if kind == "confirm" else f"{w} 补充说明")
+                self.assertEqual(parse_command(body).kind, kind, body)
+
+    def test_plain_daily_words_are_not_commands(self):
+        # 「确认」「顺延」单独出现是日常词，不能触发主理人指令（必须写 /confirm、/extend 或「确认认领」「顺延认领」）
+        self.assertIsNone(parse_command("确认").kind)
+        self.assertIsNone(parse_command("顺延").kind)
+        self.assertIsNone(parse_command("确认一下这个提案的方向").kind)
+        self.assertIsNone(parse_command("顺延到下周可以吗？").kind)
+        self.assertEqual(parse_command("确认认领 @sam").kind, "confirm")
+        self.assertEqual(parse_command("顺延认领").kind, "extend")
+        self.assertEqual(parse_command("/confirm @sam").target, "sam")
 
     def test_vote_with_trailing_words(self):
         c = parse_command("/vote 3 这个世界需要更多雨")
@@ -100,7 +132,7 @@ class TestVoteParsing(unittest.TestCase):
         self.assertEqual(parse_command("/release").kind, "release")
         c = parse_command("/confirm @sam 方案靠谱")
         self.assertEqual((c.kind, c.target, c.text), ("confirm", "sam", "方案靠谱"))
-        self.assertEqual(parse_command("确认 @sam").target, "sam")
+        self.assertEqual(parse_command("确认认领 @sam").target, "sam")
 
     def test_confirm_without_target_is_error(self):
         c = parse_command("/confirm")
