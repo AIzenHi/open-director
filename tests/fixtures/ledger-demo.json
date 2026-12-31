@@ -1,0 +1,297 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-31T12:00:00+08:00",
+  "season": {
+    "index": 12,
+    "label": "S13（2026-12-07 ~ 2027-01-03）",
+    "start": "2026-12-07",
+    "end": "2027-01-03",
+    "days_until_end": 4
+  },
+  "config": {
+    "daily_vouchers": 3,
+    "vote_max_per_comment": 3,
+    "per_proposal_vote_cap": 20,
+    "threshold": 50,
+    "monthly_slots": 2,
+    "claim_lock_days": 7,
+    "claim_extension_days": 7,
+    "season_weeks": 4,
+    "season_days": 28
+  },
+  "proposals": [
+    {
+      "number": 12,
+      "title": "001 一条被投满的提案（fixture）",
+      "url": "https://github.com/AIzenHi/open-director/issues/12",
+      "labels": [
+        "提案",
+        "状态:征集中"
+      ],
+      "votes_season": 54,
+      "votes_all_time": 54,
+      "distinct_voters": 15,
+      "voters": {
+        "alice-p12": {
+          "12": 9
+        },
+        "bob-p12": {
+          "12": 9
+        },
+        "carol-p12": {
+          "12": 5
+        },
+        "eve-p12": {
+          "12": 2
+        },
+        "dave-p12": {
+          "12": 2
+        },
+        "erin-p12": {
+          "12": 3
+        },
+        "frank-p12": {
+          "12": 3
+        },
+        "grace-p12": {
+          "12": 2
+        },
+        "heidi-p12": {
+          "12": 3
+        },
+        "ivan-p12": {
+          "12": 3
+        },
+        "judy-p12": {
+          "12": 3
+        },
+        "karl-p12": {
+          "12": 3
+        },
+        "lena-p12": {
+          "12": 3
+        },
+        "mallory-p12": {
+          "12": 2
+        },
+        "extra-p12": {
+          "12": 2
+        }
+      },
+      "claim_status": "released",
+      "claim": {
+        "director": "eve-p12",
+        "opened_at": "2026-12-29T09:13:00+08:00",
+        "deadline": "2027-01-05T09:13:00+08:00",
+        "confirmed": false,
+        "extended": false,
+        "status": "released",
+        "last_progress_at": ""
+      },
+      "claim_history": [
+        {
+          "director": "eve-p12",
+          "action": "claim",
+          "at": "2026-12-29T09:13:00+08:00",
+          "comment_id": 1027
+        },
+        {
+          "director": "eve-p12",
+          "action": "unclaim",
+          "at": "2026-12-29T10:13:00+08:00",
+          "comment_id": 1028
+        }
+      ]
+    },
+    {
+      "number": 13,
+      "title": "002 单提案上限与到期释放（fixture）",
+      "url": "https://github.com/AIzenHi/open-director/issues/13",
+      "labels": [
+        "提案",
+        "状态:征集中"
+      ],
+      "votes_season": 22,
+      "votes_all_time": 22,
+      "distinct_voters": 2,
+      "voters": {
+        "bob-p13": {
+          "12": 20
+        },
+        "alice-p13": {
+          "12": 2
+        }
+      },
+      "claim_status": "active",
+      "claim": {
+        "director": "zoe-p13",
+        "opened_at": "2026-12-31T09:30:00+08:00",
+        "deadline": "2027-01-07T09:30:00+08:00",
+        "confirmed": false,
+        "extended": false,
+        "status": "active",
+        "last_progress_at": ""
+      },
+      "claim_history": [
+        {
+          "director": "will-p13",
+          "action": "claim",
+          "at": "2026-12-23T12:00:00+08:00",
+          "comment_id": 1044
+        },
+        {
+          "director": "will-p13",
+          "action": "expired",
+          "at": "2026-12-31T09:30:00+08:00"
+        },
+        {
+          "director": "zoe-p13",
+          "action": "claim",
+          "at": "2026-12-31T09:30:00+08:00",
+          "comment_id": 1048
+        }
+      ]
+    },
+    {
+      "number": 14,
+      "title": "003 已确认认领的提案（fixture）",
+      "url": "https://github.com/AIzenHi/open-director/issues/14",
+      "labels": [
+        "提案",
+        "状态:征集中"
+      ],
+      "votes_season": 4,
+      "votes_all_time": 4,
+      "distinct_voters": 2,
+      "voters": {
+        "bob-p14": {
+          "12": 2
+        },
+        "carol-p14": {
+          "12": 2
+        }
+      },
+      "claim_status": "active",
+      "claim": {
+        "director": "sam-p14",
+        "opened_at": "2026-12-28T15:00:00+08:00",
+        "deadline": "2027-01-04T15:00:00+08:00",
+        "confirmed": true,
+        "extended": false,
+        "status": "active",
+        "last_progress_at": ""
+      },
+      "claim_history": [
+        {
+          "director": "sam-p14",
+          "action": "claim",
+          "at": "2026-12-28T15:00:00+08:00",
+          "comment_id": 1051
+        },
+        {
+          "director": "sam-p14",
+          "action": "confirm",
+          "at": "2026-12-28T16:00:00+08:00",
+          "comment_id": 1052
+        }
+      ]
+    },
+    {
+      "number": 15,
+      "title": "004 已认领且投满（fixture）",
+      "url": "https://github.com/AIzenHi/open-director/issues/15",
+      "labels": [
+        "提案",
+        "状态:已认领"
+      ],
+      "votes_season": 50,
+      "votes_all_time": 50,
+      "distinct_voters": 13,
+      "voters": {
+        "alice-p15": {
+          "12": 9
+        },
+        "bob-p15": {
+          "12": 9
+        },
+        "carol-p15": {
+          "12": 5
+        },
+        "dave-p15": {
+          "12": 2
+        },
+        "erin-p15": {
+          "12": 3
+        },
+        "frank-p15": {
+          "12": 3
+        },
+        "grace-p15": {
+          "12": 2
+        },
+        "heidi-p15": {
+          "12": 3
+        },
+        "ivan-p15": {
+          "12": 3
+        },
+        "judy-p15": {
+          "12": 3
+        },
+        "karl-p15": {
+          "12": 3
+        },
+        "lena-p15": {
+          "12": 3
+        },
+        "mallory-p15": {
+          "12": 2
+        }
+      },
+      "claim_status": null,
+      "claim": null,
+      "claim_history": []
+    },
+    {
+      "number": 16,
+      "title": "005 休眠与认领过期（fixture）",
+      "url": "https://github.com/AIzenHi/open-director/issues/16",
+      "labels": [
+        "提案",
+        "状态:休眠"
+      ],
+      "votes_season": 2,
+      "votes_all_time": 2,
+      "distinct_voters": 1,
+      "voters": {
+        "dave-p16": {
+          "12": 2
+        }
+      },
+      "claim_status": "expired",
+      "claim": {
+        "director": "tina-p16",
+        "opened_at": "2026-12-20T10:00:00+08:00",
+        "deadline": "2026-12-27T10:00:00+08:00",
+        "confirmed": false,
+        "extended": false,
+        "status": "expired",
+        "last_progress_at": ""
+      },
+      "claim_history": [
+        {
+          "director": "tina-p16",
+          "action": "claim",
+          "at": "2026-12-20T10:00:00+08:00",
+          "comment_id": 1072
+        },
+        {
+          "director": "tina-p16",
+          "action": "expired",
+          "at": "2026-12-31T12:00:00+08:00"
+        }
+      ]
+    }
+  ],
+  "_note": "由 tests/fixtures/comments.json 经 scripts/votes.py 回放得到的账本示例，仅供对照；真实账本由机器人写入 data/ledger.json"
+}

@@ -1,0 +1,46 @@
+name: CI（单测 + 红线扫描）
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 取仓库
+        uses: actions/checkout@v4
+      - name: 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 语法检查
+        run: python -m py_compile $(git ls-files '*.py')
+      - name: 单元测试
+        run: python -m unittest discover -s tests -v
+      - name: 构建展厅（无 token 离线模式）
+        run: python scripts/build_site.py --out _site
+      - name: 公开红线扫描（全仓 + 生成的 _site）
+        run: python scripts/check_public_redlines.py
+      - name: 校验工作流与 Issue 模板 YAML（装了 PyYAML 才跑，标准库环境自动跳过）
+        run: |
+          python - <<'PY'
+          import glob, sys
+          try:
+              import yaml
+          except ImportError:
+              print("无 PyYAML，跳过 YAML 深校验（已由 tests/test_workflows_text.py 做结构检查）")
+              sys.exit(0)
+          files = glob.glob(".github/**/*.yml", recursive=True) + glob.glob(".github/**/*.yaml", recursive=True)
+          for f in files:
+              with open(f, encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+              print("ok", f)
+          PY

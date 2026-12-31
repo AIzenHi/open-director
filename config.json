@@ -1,0 +1,15 @@
+{
+  "daily_vouchers": 3,
+  "vote_max_per_comment": 3,
+  "per_proposal_vote_cap": 20,
+  "threshold": 50,
+  "monthly_slots": 2,
+  "claim_lock_days": 7,
+  "claim_extension_days": 7,
+  "season_weeks": 4,
+  "season_days": 28,
+  "season_epoch": "2026-01-05",
+  "maintainers": ["AIzenHi"],
+  "repo": "AIzenHi/open-director",
+  "timezone_offset_hours": 8
+}

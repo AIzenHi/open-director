@@ -1,0 +1,48 @@
+name: 算力券账本
+
+# 评论事件记账 + 每日清理到期认领 + 手动全量重建。
+# 注意：本工作流只解析固定指令（见 scripts/votes.py），绝不执行评论里的任何代码或 shell。
+
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    # 每天北京时间 04:10 左右清理到期未交的认领（UTC 20:10 前一天）
+    - cron: "10 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: read
+
+concurrency:
+  # 同一时间只跑一个账本任务，避免同一条评论被并发处理两遍
+  group: vote-ledger
+  cancel-in-progress: false
+
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 取仓库
+        uses: actions/checkout@v4
+
+      - name: 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 更新账本与展厅快照
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          # 机器人自己的回执评论不再触发记账（防自我循环）；只有主理人评论 /confirm /extend /release 才认
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: python scripts/update_ledger.py
+
+      # 账本/快照由 Contents API 直接提交（提交信息带 [skip ci]，且本工作流不监听 push），
+      # 不依赖 checkout 的工作区，所以这里不做 git commit。

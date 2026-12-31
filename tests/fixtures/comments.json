@@ -1,0 +1,589 @@
+{
+ "now": "2026-12-31T12:00:00+08:00",
+ "repo": "AIzenHi/open-director",
+ "issues": [
+  {
+   "number": 12,
+   "title": "001 一条被投满的提案（fixture）",
+   "html_url": "https://github.com/AIzenHi/open-director/issues/12",
+   "user": "AIzenHi",
+   "body": "<!-- slug: 001-fixture -->\n这是正文。",
+   "labels": [
+    "提案",
+    "状态:征集中"
+   ],
+   "comments": [
+    {
+     "id": 1001,
+     "author": "alice-p12",
+     "body": "投票 3",
+     "created_at": "2026-12-29T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1001"
+    },
+    {
+     "id": 1019,
+     "author": "eve-p12",
+     "body": "/vote 0",
+     "created_at": "2026-12-29T09:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1019"
+    },
+    {
+     "id": 1020,
+     "author": "eve-p12",
+     "body": "/vote -1",
+     "created_at": "2026-12-29T09:06:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1020"
+    },
+    {
+     "id": 1021,
+     "author": "eve-p12",
+     "body": "/vote 4",
+     "created_at": "2026-12-29T09:07:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1021"
+    },
+    {
+     "id": 1022,
+     "author": "eve-p12",
+     "body": "/vote 2.5",
+     "created_at": "2026-12-29T09:08:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1022"
+    },
+    {
+     "id": 1023,
+     "author": "eve-p12",
+     "body": "/vote 2abc",
+     "created_at": "2026-12-29T09:09:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1023"
+    },
+    {
+     "id": 1024,
+     "author": "eve-p12",
+     "body": "投票吧，感觉不错",
+     "created_at": "2026-12-29T09:10:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1024"
+    },
+    {
+     "id": 1025,
+     "author": "eve-p12",
+     "body": "随便聊聊 $(rm -rf /) `cat /etc/passwd` ; echo pwned",
+     "created_at": "2026-12-29T09:11:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1025"
+    },
+    {
+     "id": 1026,
+     "author": "eve-p12",
+     "body": "/vote 2 && rm -rf /",
+     "created_at": "2026-12-30T09:12:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1026"
+    },
+    {
+     "id": 1027,
+     "author": "eve-p12",
+     "body": "   \n/claim 我 20 天能交一场戏\n",
+     "created_at": "2026-12-29T09:13:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1027"
+    },
+    {
+     "id": 1028,
+     "author": "eve-p12",
+     "body": "/unclaim",
+     "created_at": "2026-12-29T10:13:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1028"
+    },
+    {
+     "id": 1002,
+     "author": "alice-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-30T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1002"
+    },
+    {
+     "id": 1003,
+     "author": "alice-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1003"
+    },
+    {
+     "id": 1004,
+     "author": "bob-p12",
+     "body": "投票 3",
+     "created_at": "2026-12-29T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1004"
+    },
+    {
+     "id": 1005,
+     "author": "bob-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-30T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1005"
+    },
+    {
+     "id": 1006,
+     "author": "bob-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1006"
+    },
+    {
+     "id": 1007,
+     "author": "carol-p12",
+     "body": "/vote 2",
+     "created_at": "2026-12-30T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1007"
+    },
+    {
+     "id": 1008,
+     "author": "carol-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1008"
+    },
+    {
+     "id": 1009,
+     "author": "dave-p12",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1009"
+    },
+    {
+     "id": 1010,
+     "author": "erin-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1010"
+    },
+    {
+     "id": 1011,
+     "author": "frank-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1011"
+    },
+    {
+     "id": 1012,
+     "author": "grace-p12",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1012"
+    },
+    {
+     "id": 1013,
+     "author": "heidi-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1013"
+    },
+    {
+     "id": 1014,
+     "author": "ivan-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1014"
+    },
+    {
+     "id": 1015,
+     "author": "judy-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1015"
+    },
+    {
+     "id": 1016,
+     "author": "karl-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1016"
+    },
+    {
+     "id": 1017,
+     "author": "lena-p12",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1017"
+    },
+    {
+     "id": 1018,
+     "author": "mallory-p12",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1018"
+    },
+    {
+     "id": 1029,
+     "author": "extra-p12",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T11:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1029"
+    },
+    {
+     "id": 1001,
+     "author": "alice-p12",
+     "body": "投票 3",
+     "created_at": "2026-12-29T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1001"
+    }
+   ]
+  },
+  {
+   "number": 13,
+   "title": "002 单提案上限与到期释放（fixture）",
+   "html_url": "https://github.com/AIzenHi/open-director/issues/13",
+   "user": "AIzenHi",
+   "body": "<!-- slug: 002-fixture -->\n正文二。",
+   "labels": [
+    "提案",
+    "状态:征集中"
+   ],
+   "comments": [
+    {
+     "id": 1030,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-25T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1030"
+    },
+    {
+     "id": 1031,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-25T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1031"
+    },
+    {
+     "id": 1032,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-26T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1032"
+    },
+    {
+     "id": 1033,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-26T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1033"
+    },
+    {
+     "id": 1034,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-27T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1034"
+    },
+    {
+     "id": 1035,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-27T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1035"
+    },
+    {
+     "id": 1036,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-28T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1036"
+    },
+    {
+     "id": 1037,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-28T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1037"
+    },
+    {
+     "id": 1038,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-29T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1038"
+    },
+    {
+     "id": 1039,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-29T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1039"
+    },
+    {
+     "id": 1040,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-30T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1040"
+    },
+    {
+     "id": 1041,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-30T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1041"
+    },
+    {
+     "id": 1042,
+     "author": "alice-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T08:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1042"
+    },
+    {
+     "id": 1043,
+     "author": "bob-p13",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T08:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1043"
+    },
+    {
+     "id": 1044,
+     "author": "will-p13",
+     "body": "/claim 我想用剪纸风拍，预计 7 天出样片",
+     "created_at": "2026-12-23T12:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1044"
+    },
+    {
+     "id": 1045,
+     "author": "xena-p13",
+     "body": "/claim 我也来",
+     "created_at": "2026-12-24T12:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1045"
+    },
+    {
+     "id": 1046,
+     "author": "alice-p13",
+     "body": "/unvote",
+     "created_at": "2026-12-31T08:30:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1046"
+    },
+    {
+     "id": 1047,
+     "author": "alice-p13",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T08:40:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1047"
+    },
+    {
+     "id": 1048,
+     "author": "zoe-p13",
+     "body": "/claim 水墨风，1 周内交样片",
+     "created_at": "2026-12-31T09:30:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1048"
+    }
+   ]
+  },
+  {
+   "number": 14,
+   "title": "003 已确认认领的提案（fixture）",
+   "html_url": "https://github.com/AIzenHi/open-director/issues/14",
+   "user": "AIzenHi",
+   "body": "<!-- slug: 003-fixture -->\n正文三。",
+   "labels": [
+    "提案",
+    "状态:征集中"
+   ],
+   "comments": [
+    {
+     "id": 1049,
+     "author": "bob-p14",
+     "body": "/vote 2",
+     "created_at": "2026-12-28T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1049"
+    },
+    {
+     "id": 1050,
+     "author": "carol-p14",
+     "body": "投票 2",
+     "created_at": "2026-12-28T09:05:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1050"
+    },
+    {
+     "id": 1051,
+     "author": "sam-p14",
+     "body": "认领导演：做一版赛博朋克霓虹的，预计 10 天交付样片",
+     "created_at": "2026-12-28T15:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1051"
+    },
+    {
+     "id": 1052,
+     "author": "AIzenHi",
+     "body": "/confirm @sam-p14 方案靠谱，开拍",
+     "created_at": "2026-12-28T16:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1052"
+    }
+   ]
+  },
+  {
+   "number": 15,
+   "title": "004 已认领且投满（fixture）",
+   "html_url": "https://github.com/AIzenHi/open-director/issues/15",
+   "user": "AIzenHi",
+   "body": "<!-- slug: 004-fixture -->\n正文四。",
+   "labels": [
+    "提案",
+    "状态:已认领"
+   ],
+   "comments": [
+    {
+     "id": 1053,
+     "author": "alice-p15",
+     "body": "投票 3",
+     "created_at": "2026-12-29T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1053"
+    },
+    {
+     "id": 1054,
+     "author": "alice-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-30T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1054"
+    },
+    {
+     "id": 1055,
+     "author": "alice-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1055"
+    },
+    {
+     "id": 1056,
+     "author": "bob-p15",
+     "body": "投票 3",
+     "created_at": "2026-12-29T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1056"
+    },
+    {
+     "id": 1057,
+     "author": "bob-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-30T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1057"
+    },
+    {
+     "id": 1058,
+     "author": "bob-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1058"
+    },
+    {
+     "id": 1059,
+     "author": "carol-p15",
+     "body": "/vote 2",
+     "created_at": "2026-12-30T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1059"
+    },
+    {
+     "id": 1060,
+     "author": "carol-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1060"
+    },
+    {
+     "id": 1061,
+     "author": "dave-p15",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1061"
+    },
+    {
+     "id": 1062,
+     "author": "erin-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1062"
+    },
+    {
+     "id": 1063,
+     "author": "frank-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1063"
+    },
+    {
+     "id": 1064,
+     "author": "grace-p15",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1064"
+    },
+    {
+     "id": 1065,
+     "author": "heidi-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1065"
+    },
+    {
+     "id": 1066,
+     "author": "ivan-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1066"
+    },
+    {
+     "id": 1067,
+     "author": "judy-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1067"
+    },
+    {
+     "id": 1068,
+     "author": "karl-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1068"
+    },
+    {
+     "id": 1069,
+     "author": "lena-p15",
+     "body": "/vote 3",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1069"
+    },
+    {
+     "id": 1070,
+     "author": "mallory-p15",
+     "body": "/vote 2",
+     "created_at": "2026-12-31T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1070"
+    }
+   ]
+  },
+  {
+   "number": 16,
+   "title": "005 休眠与认领过期（fixture）",
+   "html_url": "https://github.com/AIzenHi/open-director/issues/16",
+   "user": "AIzenHi",
+   "body": "<!-- slug: 005-fixture -->\n正文五。",
+   "labels": [
+    "提案",
+    "状态:休眠"
+   ],
+   "comments": [
+    {
+     "id": 1071,
+     "author": "dave-p16",
+     "body": "/vote 1",
+     "created_at": "2026-12-20T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1071"
+    },
+    {
+     "id": 1072,
+     "author": "tina-p16",
+     "body": "/claim 我来试试，两周内出",
+     "created_at": "2026-12-20T10:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1072"
+    },
+    {
+     "id": 1073,
+     "author": "dave-p16",
+     "body": "/vote 1",
+     "created_at": "2026-12-21T09:00:00+08:00",
+     "url": "https://github.com/AIzenHi/open-director/issues#issuecomment-1073"
+    }
+   ]
+  }
+ ]
+}

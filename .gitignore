@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# 本地构建产物（展厅由 CI 在 _site/ 生成并部署，不入库）
+_site/
+*.egg-info/
+.DS_Store
+Thumbs.db

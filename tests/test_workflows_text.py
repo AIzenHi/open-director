@@ -1,0 +1,141 @@
+"""GitHub 原生骨架与工作流安全约束的静态检查（不联网、不调用外部 API）。"""
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _util import CFG, ROOT  # noqa: E402
+
+GH = ROOT / ".github"
+
+
+def read(rel: str) -> str:
+    return (GH / rel).read_text(encoding="utf-8")
+
+
+class TestWorkflows(unittest.TestCase):
+    def test_workflow_files_exist(self):
+        for name in ("vote-ledger.yml", "pages.yml", "ci.yml"):
+            self.assertTrue((GH / "workflows" / name).exists(), name)
+
+    def test_vote_ledger_triggers_concurrency_and_minimal_permissions(self):
+        t = read("workflows/vote-ledger.yml")
+        self.assertIn("issue_comment:", t)
+        self.assertIn("schedule:", t)
+        self.assertIn("cron:", t)
+        self.assertIn("workflow_dispatch:", t)
+        self.assertIn("concurrency:", t)
+        self.assertIn("group: vote-ledger", t)
+        # 最小权限：只给 issues/content 写，不给 actions / packages / deployments 等
+        perm_block = t.split("permissions:", 1)[1].split("concurrency:", 1)[0]
+        granted = dict(re.findall(r"^\s{2}(\w[\w-]*):\s*(\w+)", perm_block, re.M))
+        self.assertEqual(granted, {"contents": "write", "issues": "write", "pull-requests": "read"})
+        self.assertIn("secrets.GITHUB_TOKEN", t)
+        # 不检出外部 action 的写权限之外的东西；不用 pull_request_target 之类危险触发器
+        self.assertNotIn("pull_request_target", t)
+        self.assertIn("python scripts/update_ledger.py", t)
+
+    def test_pages_workflow_uses_official_actions(self):
+        t = read("workflows/pages.yml")
+        self.assertIn("branches: [main]", t)
+        self.assertIn("schedule:", t)
+        self.assertIn("workflow_dispatch:", t)
+        self.assertIn("actions/configure-pages@", t)
+        self.assertIn("actions/upload-pages-artifact@", t)
+        self.assertIn("actions/deploy-pages@", t)
+        perm = t.split("permissions:", 1)[1].split("concurrency:", 1)[0]
+        self.assertIn("pages: write", perm)
+        self.assertIn("id-token: write", perm)
+        self.assertIn("contents: read", perm)
+        self.assertIn("python scripts/check_public_redlines.py", t)
+        # paths-ignore 至少排除 data/** 防循环
+        self.assertIn('"data/**"', t)
+
+    def test_ci_workflow_runs_tests_and_redlines(self):
+        t = read("workflows/ci.yml")
+        self.assertIn("pull_request:", t)
+        self.assertIn("push:", t)
+        self.assertIn("python -m unittest discover -s tests -v", t)
+        self.assertIn("python scripts/check_public_redlines.py", t)
+        self.assertIn("py_compile", t)
+        perm = t.split("permissions:", 1)[1].split("jobs:", 1)[0]
+        self.assertIn("contents: read", perm)
+        self.assertNotIn("write", perm)
+
+    def test_workflows_do_not_eval_comment_content(self):
+        # 安全底线：工作流里不出现把 github.event.comment.body 插进 run 脚本的写法
+        for name in ("vote-ledger.yml", "pages.yml", "ci.yml"):
+            t = read(f"workflows/{name}")
+            self.assertNotRegex(t, r"\$\{\{\s*github\.event\.comment\.body", name)
+            self.assertNotRegex(t, r"\$\{\{\s*github\.event\.issue\.body", name)
+            self.assertNotIn("eval ", t)
+
+    def test_commit_messages_use_skip_ci(self):
+        src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")
+        self.assertGreaterEqual(src.count("[skip ci]"), 2)
+        self.assertNotIn("os.system", src)
+        self.assertNotIn("subprocess", src)
+        self.assertNotIn("eval(", src)
+        self.assertNotIn("exec(", src)
+
+    def test_retry_and_idempotency_helpers_present(self):
+        src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")
+        self.assertIn("RETRY_STATUS = (403, 429, 500, 502, 503, 504)", src)
+        self.assertIn("def already_replied(", src)
+        self.assertIn("def reply_marker(", src)
+        self.assertIn("def write_repo_file(", src)  # 内容没变就不提交
+        self.assertIn("max_attempts", src)
+
+    def test_syntax_of_yaml_files(self):
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            self.skipTest("环境没有 PyYAML；结构检查由 tests/test_workflows_text.py 的正则断言覆盖")
+        files = list(GH.rglob("*.yml"))
+        self.assertGreaterEqual(len(files), 5)
+        for f in files:
+            with self.subTest(f=str(f)):
+                data = yaml.safe_load(f.read_text(encoding="utf-8"))
+                self.assertIsInstance(data, dict)
+        # 两个 Issue 模板的字段检查
+        for tpl in ("ISSUE_TEMPLATE/proposal.yml", "ISSUE_TEMPLATE/bug_or_rule.yml"):
+            data = yaml.safe_load(read(tpl))
+            for key in ("name", "description", "body"):
+                self.assertIn(key, data, tpl)
+            self.assertIsInstance(data["body"], list)
+            for item in data["body"]:
+                self.assertIn(item.get("type"), ("markdown", "input", "textarea", "dropdown", "checkboxes"), tpl)
+
+    def test_proposal_template_has_required_fields(self):
+        t = read("ISSUE_TEMPLATE/proposal.yml")
+        for field_id in ("hook", "synopsis", "duration", "orientation", "genre", "shots", "character_consistency", "difficulty", "copyright"):
+            self.assertIn(f"id: {field_id}", t, field_id)
+        self.assertIn('labels: ["提案", "状态:征集中"]', t)
+        self.assertIn('"15s"', t)
+        self.assertIn('"30s"', t)
+        self.assertIn('"60s"', t)
+        self.assertIn("required: true", t)
+        self.assertIn("投稿即授予本项目非独占的改编与拍摄权", t)
+
+    def test_pr_template_and_issue_templates_have_no_placeholders_left(self):
+        for rel in ("PULL_REQUEST_TEMPLATE.md", "ISSUE_TEMPLATE/proposal.yml", "ISSUE_TEMPLATE/bug_or_rule.yml"):
+            t = read(rel)
+            self.assertNotIn("TODO:", t, rel)  # HTML 注释占位符不允许残留
+            self.assertNotIn("REPLACE_ME", t, rel)
+        pr = read("PULL_REQUEST_TEMPLATE.md")
+        for kind in ("分镜", "台词", "设定", "首帧图", "配乐", "代码"):
+            self.assertIn(kind, pr, kind)
+        self.assertIn("贡献类型", pr)
+
+    def test_issue_template_links_point_to_real_repo(self):
+        for rel in ("ISSUE_TEMPLATE/proposal.yml",):
+            t = read(rel)
+            for url in re.findall(r"https://github\.com/[^\s)\]]+", t):
+                self.assertTrue(url.startswith(f"https://github.com/{CFG.repo}"), url)
+
+
+if __name__ == "__main__":
+    unittest.main()

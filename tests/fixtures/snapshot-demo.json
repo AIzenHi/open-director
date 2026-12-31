@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-31T12:00:00+08:00",
+  "repo": "AIzenHi/open-director",
+  "threshold": 50,
+  "monthly_slots": 2,
+  "season": {
+    "index": 12,
+    "label": "S13（2026-12-07 ~ 2027-01-03）",
+    "start": "2026-12-07",
+    "end": "2027-01-03",
+    "days_until_end": 4
+  },
+  "config": {
+    "daily_vouchers": 3,
+    "vote_max_per_comment": 3,
+    "per_proposal_vote_cap": 20,
+    "threshold": 50,
+    "monthly_slots": 2,
+    "claim_lock_days": 7,
+    "claim_extension_days": 7,
+    "season_weeks": 4,
+    "season_days": 28
+  },
+  "proposals": [
+    {
+      "slug": "001-fixture",
+      "issue_number": 12,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/12",
+      "title": "001 一条被投满的提案（fixture）",
+      "excerpt": "这是正文。",
+      "votes": 54,
+      "votes_all_time": 54,
+      "voters": 15,
+      "labels": [
+        "提案",
+        "状态:征集中"
+      ],
+      "status": "状态:冲刺开机",
+      "claim": null
+    },
+    {
+      "slug": "003-fixture",
+      "issue_number": 14,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/14",
+      "title": "003 已确认认领的提案（fixture）",
+      "excerpt": "正文三。",
+      "votes": 4,
+      "votes_all_time": 4,
+      "voters": 2,
+      "labels": [
+        "提案",
+        "状态:征集中"
+      ],
+      "status": "状态:已认领",
+      "claim": {
+        "director": "sam-p14",
+        "deadline": "2027-01-04T15:00:00+08:00",
+        "confirmed": true,
+        "extended": false
+      }
+    },
+    {
+      "slug": "005-fixture",
+      "issue_number": 16,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/16",
+      "title": "005 休眠与认领过期（fixture）",
+      "excerpt": "正文五。",
+      "votes": 2,
+      "votes_all_time": 2,
+      "voters": 1,
+      "labels": [
+        "提案",
+        "状态:休眠"
+      ],
+      "status": "状态:休眠",
+      "claim": null
+    }
+  ],
+  "releases": [],
+  "source": "fixture (tests/fixtures/comments.json) — 演示数据，非真实投票；只保留 001/003/005 三条映射到种子提案，其余 #15 用作「已认领不自动改状态」的 webhook 测试 fixture"
+}

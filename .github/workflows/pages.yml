@@ -1,0 +1,54 @@
+name: 自动展厅（GitHub Pages）
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "data/**"
+      - "docs/promo/**"
+      - "**/*.md"
+  schedule:
+    # 每天北京时间 05:00 重建一次（UTC 21:00 前一天），赛季切换/时间文案会更新
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取仓库
+        uses: actions/checkout@v4
+      - name: 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 构建展厅（纯标准库，无需 token / 网络）
+        run: python scripts/build_site.py --out _site
+      - name: 红线扫描（含生成的 _site）
+        run: python scripts/check_public_redlines.py
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+      - name: 上传产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
