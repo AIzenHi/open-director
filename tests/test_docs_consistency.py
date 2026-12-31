@@ -128,7 +128,10 @@ class TestDocsMatchConfig(unittest.TestCase):
     def test_status_flow_documented(self):
         for status in ["🌱 征集中", "🔥 冲刺开机", "🎬 已认领/制作中", "🎞 试映中", "✅ 已上映", "💤 休眠", "🚫 未过审"]:
             self.assertIn(status, GOV, status)
-        self.assertIn("机器人**绝不自动改动**", GOV.replace("机器人**不会**自动改", "机器人**绝不自动改动**"))
+        # R2-N2：直接断言目标串（不再用自我替换式断言）
+        self.assertIn("机器人**绝不自动改动**", GOV)
+        for label in ("`状态:征集中`", "`状态:冲刺开机`", "`状态:已认领`", "`状态:试映中`", "`状态:已上映`", "`状态:休眠`", "`状态:未过审`"):
+            self.assertIn(label, GOV, f"GOVERNANCE 状态表/正文缺少真实标签名 {label}")
 
     def test_license_statements(self):
         self.assertIn("MIT", README)
@@ -212,6 +215,61 @@ class TestDocsMatchConfig(unittest.TestCase):
         for needle in ["workflow_dispatch", "内容有变才提交", "init_issues.py", "全局回放"]:
             self.assertIn(needle, README, f"README 缺少 B2/初始化说明：{needle}")
         self.assertTrue((ROOT / "data" / "ledger.json").exists())
+
+    def test_r2_b1_redline_isolation_documented(self):
+        # R2-B1：UGC 红线隔离与「红线待改」标签写进 GOVERNANCE / README / AGENTS
+        for needle in ["红线待改", "UGC 红线隔离", "整条隔离", "不进 `data/snapshot.json`", "复检", "拒绝写入"]:
+            self.assertIn(needle, GOV, f"GOVERNANCE 缺少 R2-B1 说明：{needle}")
+        for needle in ["红线待改", "UGC 红线隔离", "整条不写进 `data/snapshot.json`", "纵深兜底", "红线隔离演练"]:
+            self.assertIn(needle, README, f"README 缺少 R2-B1 说明：{needle}")
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        for needle in ["红线待改", "compute_quarantine", "trigger_comment_id"]:
+            self.assertIn(needle, agents, f"AGENTS 缺少：{needle}")
+
+    def test_r2_b2_reaction_budget_documented(self):
+        for needle in ["只给本次触发的那条有效投票/撤回评论", "不重发历史 reaction"]:
+            self.assertIn(needle, GOV, f"GOVERNANCE 缺少 R2-B2 说明：{needle}")
+        self.assertIn("👍 只点给触发评论", README)
+
+    def test_r2_n3_n4_n5_n6_docs(self):
+        # N3b「导演认领中」确认后摘掉
+        self.assertIn("主理人 `/confirm` 确认后自动摘掉", GOV)
+        self.assertIn("`导演认领中`：锁定期内有活跃认领、且**还没被主理人 `/confirm`** 时由机器人挂上", GOV)
+        # N4a 撤回与上限口径统一：删掉「撤回会清零你在该提案的累计」，写明只扣减本季
+        self.assertNotIn("撤回会清零你在该提案的累计", GOV)
+        self.assertIn("撤回本季券后，你在该提案的累计按撤回后剩余的券数计算", GOV)
+        # N4c README Mermaid 不再有 ledger.json → build_site 的假连线
+        self.assertNotIn("L --> B[scripts/build_site.py]", README)
+        # N5 新事件写进 GOVERNANCE/README；自循环说明
+        self.assertIn("`issue_comment` 监听 created / edited / deleted", GOV)
+        self.assertIn("`issues` 监听 edited / labeled / unlabeled / opened / reopened", GOV)
+        self.assertIn("github-actions[bot]", GOV)
+        self.assertIn("issue_comment`（created / edited / deleted）与 `issues`（edited / labeled / unlabeled / opened / reopened）", README)
+        # N6 竞争认领操作路径写清
+        self.assertIn("先到先得可以被主理人公开裁决推翻", GOV)
+        # N7 上线前检查清单（Pages source / main 可直推 / 闭环演练）
+        for needle in ["上线前检查清单", "Source 选 **GitHub Actions**", "不要给 `main` 开「必须走 PR / 必须通过状态检查」的规则", "红线隔离演练"]:
+            self.assertIn(needle, README)
+        # 共创者数据来源
+        self.assertIn("data/contributors.json", README)
+        self.assertIn("data/contributors.json", GOV)
+
+    def test_shot_durations_sum_to_target(self):
+        # R2-N4d：六镜头分镜时长相加 = 目标时长（001-003 60 秒，004-005 30 秒）
+        import re as _re
+        expect = {"001": 60, "002": 60, "003": 60, "004": 30, "005": 30}
+        for d in sorted(p for p in (ROOT / "proposals").iterdir() if p.is_dir()):
+            text = (d / "proposal.md").read_text(encoding="utf-8")
+            shot_sec = text.split("## 6 镜头分镜", 1)[1].split("\n## ", 1)[0]
+            rows = [l for l in shot_sec.splitlines() if _re.match(r"^\|\s*[1-6]\s*\|", l)]
+            self.assertEqual(len(rows), 6, d.name)
+            total = 0
+            for r in rows:
+                cells = [c.strip() for c in r.strip().strip("|").split("|")]
+                m = _re.search(r"(\d+)\s*s", cells[1])
+                self.assertIsNotNone(m, f"{d.name} 第 {cells[0]} 镜缺时长：{cells[1]}")
+                total += int(m.group(1))
+            self.assertEqual(total, expect[d.name[:3]], f"{d.name} 分镜时长合计 {total}s ≠ {expect[d.name[:3]]}s")
 
     def test_n6_no_known_typos(self):
         p004 = (ROOT / "proposals" / "004-会唱歌的旧收音机" / "proposal.md").read_text(encoding="utf-8")

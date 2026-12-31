@@ -28,8 +28,8 @@ python -m py_compile scripts/*.py tests/*.py
 
 - `config.json`：数值唯一来源（每日 3 券、不写数字时默认投 1 张 `default_vote`、单条 1–3、单提案每人 20、门槛 50、每月 2 部、认领 7 天、顺延 7 天、4 周 28 天一季）。
 - `scripts/votes.py`：指令解析（别名全表见 `COMMAND_ALIASES` 与 GOVERNANCE §10）、账本回放（幂等）、余额/上限/撤回、认领锁定与释放（有明确进度评论或已 `/confirm` 的认领不自动释放）、标签计算、统计区渲染。门槛看有效券数 `total_all_seasons`（跨季保留、撤回才扣减）。
-- `scripts/update_ledger.py`：GitHub API 运行入口（`--dry-run --fixture` 本地模拟）。**评论事件与 cron 走同一条全局回放路径**（`collect_state` 拉全部「提案」Issue 评论，跨提案共用每日余额）→ `sync_all` 同步统计区/标签/回执 → 幂等写 `data/ledger.json` 与 `data/snapshot.json`（忽略 `generated_at` 比较内容）→ 内容有变时 `dispatch_pages`（`workflow_dispatch` 触发 pages.yml）。403 限流/5xx 退避重试；Contents PUT 遇 409/422 sha 冲突重读 sha 重试；回执用隐藏标记去重。
-- `scripts/build_site.py`：纯标准库生成 `_site/index.html`（读 `proposals/**/proposal.md` + `data/snapshot.json`；无快照时离线构建）。
+- `scripts/update_ledger.py`：GitHub API 运行入口（`--dry-run --fixture` 本地模拟）。**所有事件（issue_comment created/edited/deleted、issues edited/labeled/unlabeled/opened/reopened、每日 cron、workflow_dispatch）走同一条全局回放路径** `process_event` → `collect_state`（拉全部「提案」Issue 评论，跨提案共用每日余额）→ `sync_all` 同步统计区/标签/回执（👍 reaction **只给本次触发的新评论** `trigger_comment_id`，cron/编辑事件不重发历史 reaction）→ **UGC 红线隔离**（`compute_quarantine`：标题/摘要命中 `scripts.check_public_redlines.scan_text` 的提案不写进 snapshot、ledger 标题换占位、挂 `红线待改` 并去重提醒；`render_data_files` 写盘前复检，仍有命中就拒绝写）→ 幂等写 `data/ledger.json` 与 `data/snapshot.json`（忽略 `generated_at` 比较内容）→ 内容有变时 `dispatch_pages`（`workflow_dispatch` 触发 pages.yml）。**防自循环**：sender 是 `github-actions[bot]` 的事件在 `process_event` 开头直接跳过。403 限流/5xx 退避重试；Contents PUT 遇 409/422 sha 冲突重读 sha 重试；回执用隐藏标记去重。
+- `scripts/build_site.py`：纯标准库生成 `_site/index.html`（读 `proposals/**/proposal.md` + `data/snapshot.json` + `data/releases.json`；不读 `ledger.json`；无快照时离线构建）。渲染社区条目、共创者、已上映清单前用 `scan_text` 再扫一遍（纵深兜底）；`is_recruiting`（招募导演）= 还没有活跃认领且不在已认领/试映/已上映/未过审。
 - `scripts/check_public_redlines.py`：红线扫描器；词表用 `\u` 转义；白名单只有：扫描器自身、`tests/test_redlines.py`、`GOVERNANCE.md` 的 `redline-allow` 区块，以及合法指令词「认领导演」。
 - `scripts/update_ledger.py` 写回的 Issue 统计区夹在 `<!-- VOTE_STATS_START -->` 与 `<!-- VOTE_STATS_END -->` 之间，不覆盖提案人原文。
 - 种子提案映射靠 Issue 正文里的 `<!-- slug: 001-雨的第七种写法 -->` 注释对应 `proposals/` 目录名。
@@ -38,7 +38,9 @@ python -m py_compile scripts/*.py tests/*.py
 
 - 新建标签：`python scripts/init_labels.py`（需要本机 `gh` 已登录；`--dry-run` 先看命令）。
 - 建仓后建 5 个种子提案 Issue：`python scripts/init_issues.py`（先建标签；幂等跳过已存在；正文带 `<!-- slug: … -->`，展厅据此挂票）。
-- 确认认领导演：主理人在提案 Issue 评论 `/confirm @用户名`（或「确认认领 @用户名」）；顺延 `/extend`（新截止 = max(批准时间, 原截止) + 7 天）；强制释放 `/release`。单独的「确认」「顺延」不算指令。
+- 确认认领导演：主理人在提案 Issue 评论 `/confirm @用户名`（或「确认认领 @用户名」）；顺延 `/extend`（新截止 = max(批准时间, 原截止) + 7 天）；强制释放 `/release`。单独的「确认」「顺延」不算指令。确认后机器人自动摘掉 `导演认领中`、保留 `状态:已认领`。
+- 共创者名单：编辑 `data/contributors.json`（key 为提案目录名或 Issue 号）或 `data/releases.json` 同提案条目的 `contributors`；命中红线的条目会被过滤。
+- 社区提案被挂 `红线待改`：标题/摘要命中公开红线 → 已隔离，不进 snapshot/展厅。提案人改干净标题/正文后（issues.edited 事件）自动恢复。
 - 上映回填：把成片外链、导演、提案人、贡献者写进 `data/releases.json`（`video_url` 必须是 http/https，否则不上墙）。
 - 新增种子提案：在 `proposals/` 新建 `00N-标题/proposal.md`，六段结构齐全（钩子、60 秒节奏表、6 镜头分镜、风格参考词、难度与算力点预算、授权状态），并在 `scripts/proposals_catalog.json` 增一条。
 

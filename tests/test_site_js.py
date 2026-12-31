@@ -28,10 +28,12 @@ HARNESS = ROOT / "tests" / "js" / "filter_harness.js"
 BUILD = ROOT / "scripts" / "build_site.py"
 
 
-def _build(out_dir: Path, snapshot: Path | None = None) -> Path:
+def _build(out_dir: Path, snapshot: Path | None = None, now: str | None = None) -> Path:
     cmd = [sys.executable, str(BUILD), "--out", str(out_dir)]
     if snapshot is not None:
         cmd += ["--snapshot", str(snapshot)]
+    if now:
+        cmd += ["--now", now]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(ROOT))
     assert r.returncode == 0, r.stderr
     return out_dir / "index.html"
@@ -110,57 +112,119 @@ class TestSiteJsBehaviour(unittest.TestCase):
         self.assertTrue(r.get("ok"), [c for c in r.get("checks", []) if not c["ok"]])
         self.assertGreaterEqual(r.get("total", 0), 30)
 
+    def _check(self, prefix: str) -> dict:
+        hits = [c for c in self.result.get("checks", []) if c["name"].startswith(prefix)]
+        self.assertTrue(hits, f"harness 缺少以「{prefix}」开头的断言；现有：{[c['name'] for c in self.result.get('checks', [])][:60]}")
+        self.assertTrue(any(c["ok"] for c in hits), f"{prefix} 失败：{[c.get('detail') for c in hits if not c.get('ok')]}")
+        return hits[0]
+
     def test_specific_b4_regressions(self):
-        checks = {c["name"]: c for c in self.result.get("checks", [])}
-        for name in (
-            "点难度:低 → 只剩 003",
+        for prefix in (
+            "难度:低 → 只剩 003",
             "点难度:低 后高亮只在 f-diff 上",
             "画幅筛选没被污染（f-orient 仍是 all）",
             "竖屏 + 难度中 → 只剩 001",
             "竖屏选择仍保持高亮",
-            "竖屏 + 难度高 → 只剩 005",
-            "冲刺开机（已认领 004 即便券超门槛也不进）",
-            "冲刺 + 难度中 → 只剩 002（难度与冲刺叠加）",
-            "冲刺 + 横屏 → 只剩横屏的冲刺卡",
-            "招募导演：只剩有活跃认领的 004",
-            "已上映：只剩 004",
-            "点 data-open=001 → 详情弹层打开并含标题",
+            "难度:低（数据驱动）",
+            "竖屏 + 难度中（数据驱动）",
+            "冲刺开机不含已认领的 004（即便券超门槛）",
+            "冲刺 + 难度中 = oracle",
+            "冲刺 + 横屏 = oracle",
+            "招募导演命中未认领的 001、不含已认领的 004",
+            "已上映包含 004，且都是 data-released=1 的卡",
+            "点 data-open → 详情弹层打开并有内容",
         ):
-            self.assertIn(name, checks, f"harness 缺少断言：{name}")
-            self.assertTrue(checks[name]["ok"], f"{name} 失败：{checks[name].get('detail')}")
+            self._check(prefix)
 
     def test_status_filters_match_independent_oracle(self):
+        seen = 0
         for c in self.result.get("checks", []):
             if c["name"].startswith("状态筛选 "):
+                seen += 1
                 self.assertTrue(c["ok"], f"{c['name']} → {c.get('detail')}")
+        self.assertGreaterEqual(seen, 12, "六种状态各两条（oracle 一致 + 数量正确）")
+
+    def test_recruiting_semantics_is_unclaimed_side(self):
+        # R2-N1 回归：未认领时「招募导演」应显示全部 5 张种子；不能是「有活跃认领的卡」
+        hit = self._check("离线种子（全部未认领）→ 招募导演显示全部 5 张")
+        self.assertTrue(hit["ok"])
+        self.assertTrue(self._check("招募导演不包含已认领（claimed）的卡")["ok"])
 
 
 @unittest.skipUnless(shutil.which("node"), "环境里没有 node")
 class TestSiteJsBehaviourWithSnapshot(unittest.TestCase):
-    """带真实快照（tests/fixtures/snapshot-demo.json：001 冲刺 54 票、003 已认领+认领中、005 休眠）再跑一遍。"""
+    """带真实快照（tests/fixtures/snapshot-demo.json：001 冲刺 54 票、003 已认领+认领中、005 休眠）再跑一遍。
 
-    def test_filters_with_snapshot_data(self):
-        with tempfile.TemporaryDirectory() as td:
-            index = _build(Path(td) / "_site", snapshot=ROOT / "tests" / "fixtures" / "snapshot-demo.json")
-            html_text = index.read_text(encoding="utf-8")
-            # 冲刺区有 001 大卡；003 有活跃认领（导演认领中）导致 data-rec=1；001 的 status=sprint
-            self.assertEqual(html_text.count('class="sprint-card"'), 1)
-            m = re.search(r'<article class="card" data-id="001"[^>]*>', html_text)
-            self.assertIsNotNone(m)
-            self.assertIn('data-status="sprint"', m.group(0))
-            m3 = re.search(r'<article class="card" data-id="003"[^>]*>', html_text)
-            self.assertIn('data-rec="1"', m3.group(0))
-            r = _run_harness(index)
-            # harness 里的固定期望按无快照种子数据写死（001 票 0、无认领/已上映），
-            # 带快照时这些期望会变；这里只验证「带真实数据时脚本照常执行、能跑出结果、不抛异常」。
-            self.assertTrue(r.get("checks"), r.get("_stderr") or "harness 没有输出任何 checks")
-            self.assertEqual(r.get("total", 0), 41)
-            failed = [c for c in r.get("checks", []) if not c["ok"]]
-            allowed_prefixes = ("初始全部可见", "状态筛选 ", "冲刺开机（", "冲刺 + 难度中", "冲刺 + 横屏", "招募导演：", "已上映：", "已认领：", "休眠：",
-                                "搜索「渡轮」", "搜索钩子", "清空搜索", "点难度:低 → 只剩 003", "竖屏", "排序 券数", "排序 默认", "点难度:低 后高亮",
-                                "画幅筛选没被污染", "状态下拉", "重置后恢复", "征集中", "点关闭")
-            unexpected = [c for c in failed if not c["name"].startswith(allowed_prefixes)]
-            self.assertEqual(unexpected, [], f"带快照时出现预期外的失败：{unexpected[:3]}；stderr={r.get('_stderr')}")
+    harness 的期望值全部由当前 HTML 的卡片 data-* 属性现算（oracle），所以带快照时也必须
+    **全部断言通过**（returncode==0 且 ok is True），没有任何豁免名单。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.index = _build(Path(cls.tmp.name) / "_site", snapshot=ROOT / "tests" / "fixtures" / "snapshot-demo.json",
+                           now="2026-12-31T12:00:00+08:00")
+        cls.html_text = cls.index.read_text(encoding="utf-8")
+        cls.result = _run_harness(cls.index)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_snapshot_card_attributes(self):
+        # 冲刺区有 001 大卡；003 已被认领且主理人确认 → 不在招募导演里（data-rec=0）；
+        # 001 冲刺中且无人认领 → 仍在招募导演（data-rec=1）；002/004 未认领 → data-rec=1。
+        self.assertEqual(self.html_text.count('class="sprint-card"'), 1)
+        cards = {m.group(1): m.group(0) for m in re.finditer(r'<article class="card" data-id="([^"]+)"[^>]*>', self.html_text)}
+        self.assertIn('data-status="sprint"', cards["001"])
+        self.assertIn('data-rec="1"', cards["001"])
+        self.assertIn('data-status="claimed"', cards["003"])
+        self.assertIn('data-rec="0"', cards["003"])
+        self.assertIn('data-rec="1"', cards["002"])
+        self.assertIn('data-rec="1"', cards["004"])
+        self.assertIn('data-status="dormant"', cards["005"])
+
+    def test_filters_with_snapshot_data_all_pass(self):
+        r = self.result
+        self.assertEqual(r.get("_returncode"), 0, r.get("_stderr") or json.dumps([c for c in r.get("checks", []) if not c["ok"]], ensure_ascii=False)[:800])
+        self.assertIs(r.get("ok"), True, [c for c in r.get("checks", []) if not c.get("ok")])
+        self.assertGreaterEqual(r.get("total", 0), 60)
+        self.assertEqual(r.get("failed"), 0)
+
+    def test_no_allowlist_anywhere_in_this_file(self):
+        # R2-N2：不许再有豁免名单（allowlist）；快照测试必须真断言
+        src = Path(__file__).read_text(encoding="utf-8")
+        # 拆分字面量，避免这条防回归断言自己命中自己
+        self.assertNotIn("allowed_" + "prefixes", src)
+        self.assertNotIn("un" + "expected", src)
+
+    def _check(self, prefix: str) -> dict:
+        hits = [c for c in self.result.get("checks", []) if c["name"].startswith(prefix)]
+        self.assertTrue(hits, f"带快照 harness 缺少以「{prefix}」开头的断言")
+        self.assertTrue(any(c["ok"] for c in hits), f"{prefix} 失败：{[c.get('detail') for c in hits if not c.get('ok')]}")
+        return hits[0]
+
+    def test_snapshot_b4_and_recruiting_regressions(self):
+        for prefix in (
+            "难度:低 → 只剩 003",
+            "点难度:低 后高亮只在 f-diff 上",
+            "竖屏 + 难度中 → 只剩 001",
+            "难度:低（数据驱动）",
+            "竖屏 + 难度中（数据驱动）",
+            "招募导演初始结果 = oracle（rec=1 的卡）",
+            "招募导演不包含已认领（claimed）的卡",
+            "风格=奇幻/轻悬疑 → 只剩 003",
+            "搜索「渡轮」→ 只剩 002",
+        ):
+            self._check(prefix)
+        # 带快照时 003 已认领（rec=0）→ 招募导演只剩 001/002/004/005（由 HTML 卡片 data-rec 独立算出）
+        rec_ids = set(self._rec_visible_from_oracle())
+        self.assertEqual(rec_ids, {"001", "002", "004", "005"})
+        self.assertNotIn("003", rec_ids)
+
+    def _rec_visible_from_oracle(self) -> list[str]:
+        # 独立从 HTML 卡片属性计算「招募导演」应有结果：data-rec=1
+        return [m.group(1) for m in re.finditer(r'<article class="card" data-id="([^"]+)"[^>]*data-rec="1"', self.html_text)]
 
 
 if __name__ == "__main__":

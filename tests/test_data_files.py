@@ -54,6 +54,20 @@ class TestDataFiles(unittest.TestCase):
         rel = json.loads((ROOT / "data" / "releases.json").read_text(encoding="utf-8"))
         self.assertIsInstance(rel["releases"], list)
 
+    def test_contributors_json_is_valid_and_empty_baseline(self):
+        raw = json.loads((ROOT / "data" / "contributors.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(raw["contributors"], dict)
+        self.assertEqual(raw["contributors"], {})  # 基线空表：展厅「共创者名单」显示空态
+        self.assertTrue(raw.get("_doc"))
+        # 机器人读取：空表 → 空 dict；登记后能按 slug / #Issue 号取值
+        from scripts.update_ledger import load_contributors
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "contributors.json"
+            p.write_text(json.dumps({"contributors": {"001-x": ["u1"], "#12": [{"github": "u2", "type": "分镜"}]}}), encoding="utf-8")
+            loaded = load_contributors(p)
+            self.assertEqual(loaded, {"001-x": ["u1"], "#12": [{"github": "u2", "type": "分镜"}]})
+
     def test_fixture_is_valid_and_reproducible(self):
         raw = json.loads((FIXTURES / "comments.json").read_text(encoding="utf-8"))
         self.assertEqual(raw["now"], "2026-12-31T12:00:00+08:00")

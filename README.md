@@ -121,21 +121,21 @@ flowchart LR
     I --> W
     W -->|全量拉取全部提案 Issue 评论<br/>全局回放（评论是唯一凭证，幂等）| W
     W -->|内容有变才提交 [skip ci]| L[(data/ledger.json)]
-    W -->|快照| S[(data/snapshot.json)]
+    W -->|快照（社区提案先过红线扫描，命中则隔离）| S[(data/snapshot.json)]
     W -->|写回统计区/标签/回执| I
     W -.->|数据有变则 workflow_dispatch| P2[pages.yml]
-    L --> B[scripts/build_site.py]
-    S --> B
+    S --> B[scripts/build_site.py]
     PR[/proposals/**/proposal.md/] --> B
+    CR[(data/contributors.json / releases.json)] --> W
     B --> G[_site/index.html<br/>GitHub Pages 展厅]
     C[🎨 共创贡献者<br/>PR 分镜/台词/设定/首帧/配乐/代码] --> R[提案 Issue / 仓库]
     R --> M[🎬 导演制作 → 样片试映 → 成片]
     M --> Y[🎞 已上映墙<br/>成片外链 + 署名 + AI 生成标识]
 ```
 
-- **账本**：`data/ledger.json` 由 Issue 评论全局回放重建，重跑幂等（评论事件与每日 cron 走同一条路径，跨提案共用每日余额）；`data/snapshot.json` 给展厅用（种子提案 + 社区 Issue 提案都在里面）。两者由机器人内容有变才提交（提交信息带 `[skip ci]`）。
-- **评论事件链路**：评论触发 → 拉全部「提案」Issue 评论 → 全局回放 → 写统计区/标签/回执 → 写 `data/` → 数据有变则 `workflow_dispatch` 触发 `pages.yml` 重建展厅（`GITHUB_TOKEN` 的 `[skip ci]` 提交不会触发 push，所以必须显式 dispatch）。
-- **自动展厅**：`scripts/build_site.py` 纯标准库读 `proposals/**/proposal.md` + `data/snapshot.json`，无 token 也能离线生成 `_site/index.html`。种子提案优先读本地 `proposal.md`；**社区自提提案**（snapshot 里没有对应本地目录的 Issue）也会生成卡片、详情与冲刺大卡，票数、状态、认领、共创者名单、跳转 Issue 入口都会显示。
+- **账本**：`data/ledger.json` 由 Issue 评论全局回放重建，重跑幂等（评论事件与每日 cron 走同一条路径，跨提案共用每日余额）；`data/snapshot.json` 给展厅用（种子提案 + 社区 Issue 提案都在里面；`build_site.py` 只读 `snapshot.json`、`releases.json` 与 `proposals/`，不读 `ledger.json`）。两者由机器人内容有变才提交（提交信息带 `[skip ci]`）。
+- **事件链路**：`issue_comment`（created / edited / deleted）与 `issues`（edited / labeled / unlabeled / opened / reopened）以及每日 cron、`workflow_dispatch` 全走同一条路径：拉全部「提案」Issue 评论 → 全局回放 → 写统计区/标签/回执（👍 只点给触发评论）→ 红线扫描并隔离命中项 → 写 `data/` → 数据有变则 `workflow_dispatch` 触发 `pages.yml` 重建展厅（`GITHUB_TOKEN` 的 `[skip ci]` 提交不会触发 push，所以必须显式 dispatch）。机器人自己改正文/加标签产生的 `issues` 事件按 sender 是 `github-actions[bot]` 直接跳过，不会自循环。
+- **自动展厅**：`scripts/build_site.py` 纯标准库读 `proposals/**/proposal.md` + `data/snapshot.json`，无 token 也能离线生成 `_site/index.html`。种子提案优先读本地 `proposal.md`；**社区自提提案**（snapshot 里没有对应本地目录的 Issue）也会生成卡片、详情与冲刺大卡，票数、状态、认领、共创者名单、跳转 Issue 入口都会显示。**社区 UGC 红线隔离**：社区提案的标题/摘要写进 `data/` 前先用公开红线扫描器扫一遍，命中禁词/隐私串的整条不写进 `data/snapshot.json`、不进展厅（`data/ledger.json` 标题换占位），Issue 挂 `红线待改` 并给提案人一条去重提醒；改干净后自动恢复。`build_site.py` 渲染社区条目、共创者、已上映清单前还会再扫一遍（纵深兜底）。
 - **零花钱**：只用 GitHub Actions 官方 `GITHUB_TOKEN` 和官方 GitHub Pages（公开仓免费）；不调用按量付费 API、不买服务器/域名。
 
 ---
@@ -155,14 +155,15 @@ flowchart LR
 │   ├── ISSUE_TEMPLATE/bug_or_rule.yml   # 🛠 规则建议 / 平台 Bug
 │   ├── PULL_REQUEST_TEMPLATE.md         # 🎨 共创贡献模板
 │   └── workflows/
-│       ├── vote-ledger.yml    # 评论记账 + 每日清理到期认领 + 手动重建
+│       ├── vote-ledger.yml    # 评论/Issue 事件记账 + 每日清理到期认领 + 手动重建
 │       ├── pages.yml          # 构建并部署 GitHub Pages 展厅
 │       └── ci.yml             # 单测 + 公开红线扫描
 ├── proposals/                 # 5 条原创种子提案（001–005），每条一个 proposal.md
 ├── data/
 │   ├── ledger.json            # 账本快照（建仓基线为空账本；机器人每次有变化才更新）
 │   ├── snapshot.json          # 展厅数据快照（基线 generated_at=null，表示还没有真实投票数据）
-│   └── releases.json          # 已上映清单（成片外链 + 署名）
+│   ├── releases.json          # 已上映清单（成片外链 + 署名 + contributors）
+│   └── contributors.json      # 共创者名单登记表（可选；按提案目录名/Issue 号登记，空表=展厅显示空态）
 ├── scripts/
 │   ├── config.py              # 读 config.json；文档短语的唯一来源
 │   ├── votes.py               # 核心逻辑：指令解析、账本、券、认领、标签
@@ -187,7 +188,7 @@ flowchart LR
 | `/unvote`、`撤回投票` | 撤回你本季在该提案投出的全部券（上一季已结算的不退） | 所有人 | 同上 |
 | `/claim 思路 + 日期`、`认领导演：思路 + 日期`、`认领导演:思路` | 认领导演，进入 7 天锁定期 | 所有人 | 同上 |
 | `/unclaim`、`放弃认领` | 主动放弃认领，释放回池 | 认领导演本人 | 同上 |
-| `/confirm @某人`、`确认认领 @某人` | 确认认领，提案进入 `🎬 已认领/制作中`；确认后不再受锁定期自动释放 | 仅主理人 | 幂等 |
+| `/confirm @某人`、`确认认领 @某人` | 确认认领，提案进入 `状态:已认领` 并摘掉 `导演认领中`；确认后不再受锁定期自动释放 | 仅主理人 | 幂等 |
 | `/extend`、`顺延认领` | 给当前认领顺延 7 天（每任一次；新截止 = max(批准时间, 原截止) + 7 天） | 仅主理人 | 幂等 |
 | `/release`、`释放认领` | 强制释放当前认领 | 仅主理人 | 幂等 |
 
@@ -220,19 +221,32 @@ node tests/js/filter_harness.js _site/index.html
 首次建仓后的初始化（需要本机 `gh` 已登录）：
 
 ```bash
-python scripts/init_labels.py --dry-run   # 先看 14 条 gh label create 命令
+python scripts/init_labels.py --dry-run   # 先看 15 条 gh label create 命令（含 红线待改）
 python scripts/init_labels.py             # 创建/更新标签
 python scripts/init_issues.py --dry-run   # 看将创建的 5 个种子提案 Issue（标题、标签、正文 slug 注释）
 python scripts/init_issues.py             # 真正调用 gh issue create（幂等：同标题已存在则跳过）
 ```
 
+**上线前检查清单（真实 GitHub / Pages，建仓后、公开前逐条做）**：
+
+- [ ] 仓库 Settings → Actions → General：Workflow permissions 选 **Read and write permissions**（`vote-ledger.yml` 要写 `contents` / `issues` / `actions`）。
+- [ ] 仓库 Settings → Pages → Build and deployment → Source 选 **GitHub Actions**（公开仓免费；首次不选好，`deploy-pages` 会报 pages 未启用）。
+- [ ] **`main` 分支保护 / ruleset**：机器人用 Contents API 直接 PUT `data/ledger.json`、`data/snapshot.json` 到 `main`，所以不要给 `main` 开「必须走 PR / 必须通过状态检查」的规则（需要的话给 `github-actions[bot]` 开 bypass）。否则写盘会被 403/422 拒绝，账本与展厅都不更新。
+- [ ] 跑一次 `python scripts/init_labels.py` 与 `python scripts/init_issues.py`，确认 5 个种子 Issue 正文里有 `<!-- slug: 001-雨的第七种写法 -->` 这类注释（展厅靠它挂票）。
+- [ ] 手动 `workflow_dispatch` 一次 `vote-ledger.yml`，看日志里 `ledger_written` / `snapshot_written` / `pages_dispatched` 为 true，且 `data/snapshot.json` 出现 5 条种子提案（有 `issue_number`）。
+- [ ] 用一条测试 Issue 走闭环：评论 `/vote 2` → 等十几秒 → Issue 正文出现「📊 算力券实时统计」、`data/snapshot.json` 票数 +2、Pages 展厅票数更新；再试 `/claim`、`/confirm`、`/unclaim`。
+- [ ] 红线隔离演练：新建一个含禁词的测试 Issue（加 `提案` 标签）→ 机器人挂 `红线待改`、发一次提醒、`data/` 与展厅均不含该词、`check_public_redlines.py` 仍 exit 0、Pages 照常部署 → 改干净正文 → 自动恢复。
+- [ ] 真实浏览器 + 手机各开一次展厅地址，点筛选（难度/画幅/招募导演/已上映）、排序、详情弹层。
+
 ---
 
 ## 上线后要维护的三件事（给主理人）
 
-1. **每天**：`vote-ledger.yml` 的 cron 会做一个全量回放：清掉过期且没进度的认领、把账本/快照写回 `data/`（内容有变才提交），并显式触发 `pages.yml` 重建展厅；每次有人评论 `/vote`、`/claim` 等指令时也走同一条路径，投完票展厅马上能更新。
+1. **每天**：`vote-ledger.yml` 的 cron 会做一个全量回放：清掉过期且没进度的认领、把账本/快照写回 `data/`（内容有变才提交），并显式触发 `pages.yml` 重建展厅；每次有人评论 `/vote`、`/claim` 等指令，或有人编辑/删除评论、主理人改 Issue 标题/正文/标签时也会走同一条路径即时重算，投完票展厅马上能更新。
+   - **社区提案被挂 `红线待改`**：说明标题/摘要里有公开红线禁词，已自动隔离（不进 snapshot/展厅）。提案人改干净标题或正文后机器人自动摘标签恢复，不用重新提交。
 2. **种子提案 Issue**：建仓后跑 `python scripts/init_issues.py` 一次性创建 5 个种子提案 Issue（正文带 `<!-- slug: 001-雨的第七种写法 -->` 与 `提案`、`状态:征集中`、难度标签，并附提案全文与统计区占位）；之后给任何已有 Issue 正文加一行 `<!-- slug: 对应目录名 -->`，展厅就会把投票数据挂到对应种子提案上。**社区成员自己用模板提交的提案**（没有对应 `proposals/` 目录）也会自动以「社区 Issue 提案」卡片出现在展厅并参与冲刺开机大区，详情里显示摘要、券数、状态、认领与跳转 Issue 的入口。
-3. **每月开机确认**：达标的提案由主理人人工确认名额，把未排上的保持 `🔥 冲刺开机` 并备注「进入下期」；认领确认用 `/confirm @导演`，试映/上映手工改状态标签；上映后把成片外链、导演、提案人、共创者写进 `data/releases.json`。
+3. **每月开机确认**：达标的提案由主理人人工确认名额，把未排上的保持 `状态:冲刺开机` 并备注「进入下期」；认领确认用 `/confirm @导演`（确认后自动摘 `导演认领中`、进入 `状态:已认领`），试映/上映手工改状态标签；上映后把成片外链、导演、提案人、共创者写进 `data/releases.json`。
+4. **共创者名单**：在 `data/contributors.json` 里按提案目录名或 Issue 号登记贡献者（例：`"001-雨的第七种写法": ["github登录名", {"github": "登录名", "type": "分镜"}]`），或写进 `data/releases.json` 同提案条目的 `contributors`；机器人同步时合并进 `data/snapshot.json`，展厅详情「共创者名单」就会显示。
 
 ---
 

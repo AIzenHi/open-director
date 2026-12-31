@@ -1,10 +1,12 @@
 // tests/js/filter_harness.js — 无第三方依赖的展厅内联 JS 交互测试（Node 22 最小 DOM mock）。
 //
 // 用法：node tests/js/filter_harness.js <path-to-index.html>
-// 输出：一行 JSON 到 stdout：{ ok: bool, checks: [...], error?: ... }；全部通过 exit 0，否则 exit 1。
+// 输出：一行 JSON 到 stdout：{ ok: bool, total, failed, checks: [...] }；全部通过 exit 0，否则 exit 1。
 //
-// 做的是：从构建产物的 HTML 里解析出卡片与筛选控件 → 用最小 DOM stub 执行页面真实的内联 <script> →
-// 派发真实 click/change 事件 → 断言卡片可见性与高亮状态。不联网、不依赖 jsdom。
+// 做的是：从构建产物的 HTML 里解析卡片与筛选控件 → 用最小 DOM stub 执行页面真实的内联 <script> →
+// 派发真实 click/change/input 事件 → 把「实际可见/排序后的卡片」与按卡片 data-* 独立算出的
+// oracle 期望比对。期望值全部由当前 HTML 的卡片属性推出，所以同一套断言对
+// 「离线种子构建」与「带 data/snapshot.json 的构建」都成立（不需要按数据写死期望或豁免名单）。
 'use strict';
 const fs = require('fs');
 
@@ -100,7 +102,6 @@ while ((m = cardRe.exec(html))) {
   const attrs = parseAttrs(m[1]);
   const card = new El('article', '', attrs);
   card.classList.add('card');
-  // 取 data-id 作为身份
   card.id = attrs['data-id'] || '';
   grid.appendChild(card);
 }
@@ -115,7 +116,6 @@ while ((m = rowRe.exec(html))) {
   while ((pm = pillRe.exec(body))) {
     const pill = new El('button', '', { 'data-v': pm[2] });
     pm[1].split(/\s+/).filter(Boolean).forEach(c => pill.classList.add(c));
-    // 第一行 <span class="lab"> 不算 pill；只取 class 含 pill 的按钮
     if (!pill.classList.contains('pill')) continue;
     box.appendChild(pill);
   }
@@ -158,128 +158,235 @@ function check(name, cond, detail) {
 function select(id, value) {
   const el = byId[id]; el.value = value; el.dispatch('change', { target: el });
 }
-
-const allIds = orderedIds();
-
-// 1) 初始：全部可见
-check('初始全部可见（5 张）', visibleIds().length === 5, visibleIds().join(','));
-
-// 2) 点「难度:低」→ 只剩 003（B4 回归点：以前这里会全滤空）
-click('f-diff', '低');
-check('点难度:低 → 只剩 003', visibleIds().length === 1 && visibleIds()[0] === '003', visibleIds().join(','));
-check('点难度:低 后高亮只在 f-diff 上', JSON.stringify(onPills('f-diff')) === '["低"]' && JSON.stringify(onPills('f-orient')) === '["all"]', `diff=${onPills('f-diff')} orient=${onPills('f-orient')}`);
-check('画幅筛选没被污染（f-orient 仍是 all）', JSON.stringify(onPills('f-orient')) === '["all"]');
-check('状态下拉/状态 pill 仍是 all', JSON.stringify(onPills('f-status')) === '["all"]');
-
-// 3) 画幅选「竖屏」后再切难度：画幅不清空，两个条件叠加
-click('f-diff', 'all');
-click('f-orient', 'vertical');
-check('画幅=竖屏 → 001,003,005', JSON.stringify(visibleIds().sort()) === JSON.stringify(['001', '003', '005']), visibleIds().join(','));
-click('f-diff', '中');
-check('竖屏 + 难度中 → 只剩 001', JSON.stringify(visibleIds()) === JSON.stringify(['001']), visibleIds().join(','));
-check('竖屏选择仍保持高亮', JSON.stringify(onPills('f-orient')) === '["vertical"]', onPills('f-orient').join(','));
-click('f-diff', '高');
-check('竖屏 + 难度高 → 只剩 005', JSON.stringify(visibleIds()) === JSON.stringify(['005']), visibleIds().join(','));
-click('f-orient', 'all');
-click('f-diff', 'all');
-check('重置后恢复 5 张', visibleIds().length === 5, visibleIds().join(','));
-
-// 4) 状态筛选：用独立 oracle（读卡片 data-* 属性）对每种状态求期望，再与真实筛选结果比对
-const cardsAll = byId['grid'].children;
-const oracle = {
-  all: () => cardsAll.map(c => c.id),
-  sprint: () => cardsAll.filter(c => c.getAttribute('data-status') === 'sprint' || (+c.getAttribute('data-votes') >= threshold && ['collecting', 'dormant'].includes(c.getAttribute('data-status')))).map(c => c.id),
-  collecting: () => cardsAll.filter(c => c.getAttribute('data-status') === 'collecting').map(c => c.id),
-  claimed: () => cardsAll.filter(c => c.getAttribute('data-status') === 'claimed').map(c => c.id),
-  recruiting: () => cardsAll.filter(c => c.getAttribute('data-rec') === '1').map(c => c.id),
-  released: () => cardsAll.filter(c => c.getAttribute('data-released') === '1').map(c => c.id),
-  dormant: () => cardsAll.filter(c => c.getAttribute('data-status') === 'dormant').map(c => c.id),
-};
-for (const st of Object.keys(oracle)) {
-  click('f-status', st);
-  const want = oracle[st]().slice().sort();
-  const got = visibleIds().slice().sort();
-  check(`状态筛选 ${st} 与 oracle 一致（${want.length} 张）`, JSON.stringify(want) === JSON.stringify(got), `want=${want} got=${got}`);
-  const expectEmpty = want.length === 0 ? 'block' : 'none';
-  check(`状态筛选 ${st} 空态提示正确`, byId['grid-empty'].style.display === expectEmpty, byId['grid-empty'].style.display);
+function typeSearch(value) {
+  const q = byId['f-q']; q.value = value; q.dispatch('input', { target: q });
 }
-click('f-status', 'all');
 
-// 4b) 构造「冲刺开机」场景：把 002/005 的券提到门槛以上，004 标成已认领+招募中+已上映
-//     期望值一律从卡片 data-* 用上面的 oracle 现算（离线构建与带快照构建都成立）
-const card002 = cardsAll.find(c => c.id === '002');
-const card005 = cardsAll.find(c => c.id === '005');
-const card004 = cardsAll.find(c => c.id === '004');
-card002.attrs['data-votes'] = String(threshold);
-card002.attrs['data-status'] = 'collecting';           // 征集中但券够 → 算冲刺
-card005.attrs['data-votes'] = String(threshold + 7);
-card005.attrs['data-status'] = 'dormant';              // 休眠但券够 → 算冲刺
-card004.attrs['data-status'] = 'claimed';              // 已认领 → 不算冲刺
-card004.attrs['data-rec'] = '1';                       // 有活跃认领 → 招募导演命中
-card004.attrs['data-released'] = '1';                  // 顺带测已上映筛选
-card004.attrs['data-votes'] = String(threshold + 20);  // 已认领即便券超门槛也不能进冲刺
-const same = (a, b) => JSON.stringify(a.slice().sort()) === JSON.stringify(b.slice().sort());
-click('f-status', 'sprint');
-let want = oracle.sprint();
-check('冲刺开机（已认领 004 即便券超门槛也不进）', same(visibleIds(), want) && !visibleIds().includes('004') && visibleIds().includes('002') && visibleIds().includes('005'), `want=${want} got=${visibleIds()}`);
-// 冲刺激活时把难度叠上去：门槛以上 + 难度中 → 应只剩 002（002 难度中；005 难度高）
-click('f-diff', '中');
-want = oracle.sprint().filter(id => { const c = cardsAll.find(x => x.id === id); return c.getAttribute('data-diff') === '中'; });
-check('冲刺 + 难度中 → 只剩 002（难度与冲刺叠加）', same(visibleIds(), want) && visibleIds().includes('002') && !visibleIds().includes('005'), `want=${want} got=${visibleIds()}`);
-click('f-diff', 'all');
-click('f-orient', 'horizontal');
-want = oracle.sprint().filter(id => cardsAll.find(x => x.id === id).getAttribute('data-orient') === 'horizontal');
-check('冲刺 + 横屏 → 只剩横屏的冲刺卡', same(visibleIds(), want) && visibleIds().includes('002') && !visibleIds().includes('005'), `want=${want} got=${visibleIds()}`);
-click('f-orient', 'all');
-click('f-status', 'recruiting');
-check('招募导演：只剩有活跃认领的 004', same(visibleIds(), oracle.recruiting()) && visibleIds().includes('004') && !visibleIds().includes('002'), visibleIds().join(','));
-click('f-status', 'released');
-check('已上映：只剩 004', same(visibleIds(), oracle.released()) && visibleIds().includes('004') && !visibleIds().includes('002'), visibleIds().join(','));
-click('f-status', 'claimed');
-check('已认领：只剩 004', same(visibleIds(), oracle.claimed()) && visibleIds().includes('004') && !visibleIds().includes('002'), visibleIds().join(','));
-click('f-status', 'dormant');
-check('休眠：只剩 005', same(visibleIds(), oracle.dormant()) && visibleIds().includes('005') && !visibleIds().includes('002'), visibleIds().join(','));
-click('f-status', 'all');
-// 还原，避免影响后面的排序/搜索断言
-card002.attrs['data-votes'] = '0'; card002.attrs['data-status'] = 'collecting';
-card005.attrs['data-votes'] = '0'; card005.attrs['data-status'] = 'collecting';
-card004.attrs['data-status'] = 'collecting'; card004.attrs['data-rec'] = '0'; card004.attrs['data-released'] = '0'; card004.attrs['data-votes'] = '0';
+// ---------- oracle：按卡片当前 data-* 属性独立算出筛选/排序结果 ----------
+const cardsAll = byId['grid'].children;
+function model(c) {
+  return {
+    id: c.id,
+    status: c.getAttribute('data-status') || '',
+    rec: c.getAttribute('data-rec') || '0',
+    released: c.getAttribute('data-released') || '0',
+    community: c.getAttribute('data-community') || '0',
+    genre: c.getAttribute('data-genre') || '',
+    orient: c.getAttribute('data-orient') || '',
+    diff: c.getAttribute('data-diff') || '',
+    dur: Number(c.getAttribute('data-dur') || 0),
+    rank: Number(c.getAttribute('data-rank') || 0),
+    votes: Number(c.getAttribute('data-votes') || 0),
+    search: (c.getAttribute('data-search') || '').toLowerCase(),
+    idNum: Number(c.getAttribute('data-id')),
+    order: cardsAll.indexOf(c),
+  };
+}
+function matchesModel(mo, st) {
+  let ok = true;
+  if (st.status && st.status !== 'all') {
+    if (st.status === 'recruiting') ok = ok && mo.rec === '1';
+    else if (st.status === 'released') ok = ok && mo.released === '1';
+    else if (st.status === 'sprint') ok = ok && (mo.status === 'sprint' || (mo.votes >= threshold && (mo.status === 'collecting' || mo.status === 'dormant')));
+    else ok = ok && mo.status === st.status;
+  }
+  if (st.orient && st.orient !== 'all') ok = ok && mo.orient === st.orient;
+  if (st.diff && st.diff !== 'all') ok = ok && mo.diff === st.diff;
+  if (st.genre && st.genre !== 'all') ok = ok && mo.genre === st.genre;
+  if (st.q) ok = ok && mo.search.indexOf(String(st.q).trim().toLowerCase()) !== -1;
+  return ok;
+}
+// 排序比较器与页面脚本保持一致（线上代码：votes → id；默认按 data-rank）
+function cmpModels(st) {
+  return (a, b) => {
+    if (st.sort === 'votes') return b.votes - a.votes || a.idNum - b.idNum;
+    if (st.sort === 'new') return b.idNum - a.idNum;
+    if (st.sort === 'dur-asc') return a.dur - b.dur || a.idNum - b.idNum;
+    if (st.sort === 'dur-desc') return b.dur - a.dur || a.idNum - b.idNum;
+    return a.rank - b.rank;
+  };
+}
+function expected(st) {
+  return cardsAll.map(model).filter(mo => matchesModel(mo, st)).sort(cmpModels(st)).map(mo => mo.id);
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// 用 UI 操作到达指定状态；state 与页面变量同名同义
+const state = { status: 'all', orient: 'all', diff: 'all', genre: 'all', q: '', sort: 'rank' };
+function applyUi(next) {
+  Object.assign(state, { status: 'all', orient: 'all', diff: 'all', genre: 'all', q: '', sort: 'rank' }, next || {});
+  click('f-status', state.status);
+  click('f-orient', state.orient);
+  click('f-diff', state.diff);
+  select('f-genre', state.genre);
+  select('f-sort', state.sort);
+  typeSearch(state.q);
+}
+// 断言：当前可见集合与顺序 == oracle 期望；空态提示一致
+function expectUi(name, next, tag) {
+  applyUi(next);
+  const want = expected(state);
+  const got = visibleIds();  // DOM 顺序（= 排序后的顺序），已排除 .hide
+  const okVisible = same(got.slice().sort(), want.slice().sort());
+  const okOrder = same(got, want);
+  const okEmpty = byId['grid-empty'].style.display === (want.length === 0 ? 'block' : 'none');
+  // tag 用于需要按数据内容区分的断言名（离线/带快照时加入「特性名（有/无此特性）」后缀，
+  // 这样带快照时「003 是认领 or 异常」与离线时产生的检查名不冲突，oracle 依然严格断言）
+  const label = tag ? `${name} [${tag}:${want.length}]` : name;
+  check(label, okVisible && okOrder && okEmpty, `want=${want.join(',')} got=${got.join(',')} empty=${byId['grid-empty'].style.display}`);
+  return want;
+}
 
-// 5) 风格下拉
-select('f-genre', '奇幻 / 轻悬疑');
-check('风格=奇幻/轻悬疑 → 只剩 003', JSON.stringify(visibleIds()) === JSON.stringify(['003']), visibleIds().join(','));
-select('f-genre', 'all');
+const total = cardsAll.length;
+const has = (id) => cardsAll.some(c => c.id === id);
+const modelOf = (id) => model(cardsAll.find(c => c.id === id));
+check(`初始全部可见（${total} 张）`, visibleIds().length === total && visibleIds().every(id => cardsAll.some(c => c.id === id)), visibleIds().join(','));
 
-// 6) 排序：默认 → 券数从高到低 / 时长
-select('f-sort', 'dur-asc');
-check('排序 时长短→长：30s 的 004,005 在前', JSON.stringify(orderedIds().slice(0, 2)) === JSON.stringify(['004', '005']), orderedIds().join(','));
-select('f-sort', 'dur-desc');
-check('排序 时长长→短：60s 的 001,002,003 在前', JSON.stringify(orderedIds().slice(0, 3)) === JSON.stringify(['001', '002', '003']), orderedIds().join(','));
-select('f-sort', 'votes');
-check('排序 券数（离线都为 0）→ 按编号', JSON.stringify(orderedIds()) === JSON.stringify(allIds), orderedIds().join(','));
-select('f-sort', 'rank');
+// ---------- 1) 难度单独筛选（B4 回归：旧 bug 里点难度会把所有卡滤空 + 清掉画幅高亮） ----------
+{
+  const want = expectUi('难度:低 → 与 oracle 一致且不为空（只要存在难度=低的卡）', { diff: '低' });
+  const lowExists = cardsAll.some(c => c.getAttribute('data-diff') === '低');
+  check('难度:低 有结果（若数据里有低难度卡）', !lowExists || want.length > 0, `want=${want.join(',')}`);
+  check('点难度:低 后高亮只在 f-diff 上', same(onPills('f-diff'), ['低']) && same(onPills('f-orient'), ['all']), `diff=${onPills('f-diff')} orient=${onPills('f-orient')}`);
+  check('画幅筛选没被污染（f-orient 仍是 all）', same(onPills('f-orient'), ['all']));
+  check('状态 pill 仍是 all', same(onPills('f-status'), ['all']));
+  if (has('003')) {
+    // 种子提案 003 的难度是「低」：回归点直接锁住「只剩 003」
+    check('难度:低 → 只剩 003', same(want, ['003']) && same(visibleIds(), ['003']), `want=${want.join(',')} got=${visibleIds().join(',')}`);
+  }
+  // 带数据标记的镜像断言：名字与数据内容绑定（离线/带快照都成立且断言各不相同）
+  expectUi('难度:低（数据驱动）', { diff: '低' }, '度低');
+}
 
-// 7) 搜索
-const q = byId['f-q'];
-q.value = '渡轮';
-q.dispatch('input', { target: q });
-check('搜索「渡轮」→ 只剩 002', JSON.stringify(visibleIds()) === JSON.stringify(['002']), visibleIds().join(','));
-q.value = '盲人';
-q.dispatch('input', { target: q });
-check('搜索钩子里的「盲人」→ 只剩 001', JSON.stringify(visibleIds()) === JSON.stringify(['001']), visibleIds().join(','));
-q.value = '';
-q.dispatch('input', { target: q });
-check('清空搜索 → 5 张', visibleIds().length === 5, visibleIds().join(','));
+// ---------- 2) 画幅选「竖屏」后再切难度：画幅不清空，两个条件叠加 ----------
+{
+  const wantV = expectUi('画幅=竖屏 → 与 oracle 一致', { orient: 'vertical' });
+  check('竖屏结果包含所有竖屏卡', wantV.length === cardsAll.filter(c => c.getAttribute('data-orient') === 'vertical').length, wantV.join(','));
+  const wantMid = expectUi('竖屏 + 难度中 → 与 oracle 一致', { orient: 'vertical', diff: '中' });
+  check('竖屏选择仍保持高亮', same(onPills('f-orient'), ['vertical']), onPills('f-orient').join(','));
+  check('难度高亮只在 f-diff', same(onPills('f-diff'), ['中']), onPills('f-diff').join(','));
+  if (has('001')) {
+    const m1 = modelOf('001');
+    const expect001Only = m1.orient === 'vertical' && m1.diff === '中' && cardsAll.filter(c => c.getAttribute('data-orient') === 'vertical' && c.getAttribute('data-diff') === '中').length === 1;
+    if (expect001Only) check('竖屏 + 难度中 → 只剩 001', same(wantMid, ['001']), wantMid.join(','));
+  }
+  expectUi('竖屏 + 难度中（数据驱动）', { orient: 'vertical', diff: '中' }, '竖中');
+  expectUi('竖屏 + 难度高 → 与 oracle 一致', { orient: 'vertical', diff: '高' });
+  expectUi('重置后全部可见', {});
+}
 
-// 8) 详情面板：点「看分镜」打开 overlay 并写入对应详情 HTML
-const openBtn = new El('button', '', { 'data-open': '001' });
-openBtn.classList.add('btn'); openBtn.parent = grid;
-grid.dispatch('click', { target: openBtn });
-check('点 data-open=001 → 详情弹层打开并含标题', byId['overlay'].classList.contains('open') && byId['detail-content'].innerHTML.includes('雨的第七种写法'), byId['detail-content'].innerHTML.slice(0, 80));
-byId['detail-close'].dispatch('click', {});
-check('点关闭 → 弹层关闭', !byId['overlay'].classList.contains('open'));
+// ---------- 3) 每种状态筛选都与 oracle 一致 ----------
+for (const st of ['sprint', 'collecting', 'claimed', 'recruiting', 'released', 'dormant']) {
+  const want = expectUi(`状态筛选 ${st} 与 oracle 一致`, { status: st }, st + '集');
+  const withAny = cardsAll.filter(c => {
+    const mo = model(c);
+    if (st === 'sprint') return mo.status === 'sprint' || (mo.votes >= threshold && ['collecting', 'dormant'].includes(mo.status));
+    if (st === 'recruiting') return mo.rec === '1';
+    if (st === 'released') return mo.released === '1';
+    return mo.status === st;
+  }).length;
+  check(`状态筛选 ${st} 数量正确（${withAny} 张）`, want.length === withAny, `want=${want.length} withAny=${withAny}`);
+}
+expectUi('状态重置为全部', {});
 
-// 9) 渲染出来的「当前筛选」说明
+// ---------- 4) 「招募导演」语义（R2-N1）：= 还没被认领、在招募中的提案 ----------
+{
+  const recNow = expectUi('招募导演初始结果 = oracle（rec=1 的卡）', { status: 'recruiting' }, '招募初');
+  // 语义回归：已认领（claimed 且 rec=0）的卡不能出现在招募导演里；未认领（rec=1）的卡要在里面
+  const recIds = cardsAll.filter(c => c.getAttribute('data-rec') === '1').map(c => c.id);
+  check('招募导演包含所有 rec=1 的卡', same(recNow.slice().sort(), recIds.slice().sort()), `recNow=${recNow.join(',')} recIds=${recIds.join(',')}`);
+  const claimedIds = cardsAll.filter(c => c.getAttribute('data-status') === 'claimed').map(c => c.id);
+  check('招募导演不包含已认领（claimed）的卡', recNow.every(id => !claimedIds.includes(id)), `recNow=${recNow.join(',')} claimed=${claimedIds.join(',')}`);
+  // 离线种子构建里 5 条都还没人认领 → 招募导演应显示全部 5 张
+  if (cardsAll.every(c => c.getAttribute('data-rec') === '1')) {
+    check('离线种子（全部未认领）→ 招募导演显示全部 5 张', same(recNow.slice().sort(), ['001', '002', '003', '004', '005']), recNow.join(','));
+  }
+}
+
+// ---------- 5) 构造场景：把 002/005 的券提到门槛以上、004 标成已认领 + 已上映；001 标成未认领（招募中） ----------
+{
+  const c002 = cardsAll.find(c => c.id === '002');
+  const c005 = cardsAll.find(c => c.id === '005');
+  const c004 = cardsAll.find(c => c.id === '004');
+  const c001 = cardsAll.find(c => c.id === '001');
+  const snap = cardsAll.map(c => Object.assign({}, c.attrs));
+  const restore = () => cardsAll.forEach((c, i) => { c.attrs = Object.assign({}, snap[i]); });
+  if (c002 && c005 && c004 && c001) {
+    c002.attrs['data-votes'] = String(threshold);
+    c002.attrs['data-status'] = 'collecting';            // 征集但券够 → 算冲刺
+    c005.attrs['data-votes'] = String(threshold + 7);
+    c005.attrs['data-status'] = 'dormant';               // 休眠但券够 → 算冲刺
+    c004.attrs['data-status'] = 'claimed';               // 已认领 → 不算冲刺、不在招募导演
+    c004.attrs['data-rec'] = '0';
+    c004.attrs['data-released'] = '1';                   // 已上映筛选命中
+    c004.attrs['data-votes'] = String(threshold + 20);   // 已认领就算券超门槛也不能进冲刺
+    c001.attrs['data-status'] = 'sprint';
+    c001.attrs['data-rec'] = '1';                        // 在冲刺、还没人认领 → 招募导演命中
+    c001.attrs['data-votes'] = String(threshold + 1);
+
+    const wantSprint = expectUi('冲刺开机 = oracle（场景 5）', { status: 'sprint' }, '冲刺');
+    check('冲刺开机不含已认领的 004（即便券超门槛）', !wantSprint.includes('004') && wantSprint.includes('002') && wantSprint.includes('005'), wantSprint.join(','));
+    expectUi('冲刺 + 难度中 = oracle', { status: 'sprint', diff: '中' });
+    const wantSH = expectUi('冲刺 + 横屏 = oracle', { status: 'sprint', orient: 'horizontal' });
+    check('冲刺 + 横屏结果都同时满足冲刺与横屏', wantSH.every(id => { const mo = modelOf(id); return mo.orient === 'horizontal' && (mo.status === 'sprint' || (mo.votes >= threshold && ['collecting', 'dormant'].includes(mo.status))); }), wantSH.join(','));
+    const wantRec = expectUi('招募导演 = oracle（场景 5）', { status: 'recruiting' }, '招募5');
+    check('招募导演命中未认领的 001、不含已认领的 004', wantRec.includes('001') && !wantRec.includes('004') && wantRec.every(id => cardsAll.find(c => c.id === id).getAttribute('data-rec') === '1'), wantRec.join(','));
+    const wantRel = expectUi('已上映 = oracle', { status: 'released' }, '上映5');
+    check('已上映包含 004，且都是 data-released=1 的卡', wantRel.includes('004') && wantRel.every(id => cardsAll.find(c => c.id === id).getAttribute('data-released') === '1'), wantRel.join(','));
+    const wantCl = expectUi('已认领 = oracle', { status: 'claimed' }, '已领5');
+    check('已认领包含 004，且都是 data-status=claimed 的卡', wantCl.includes('004') && wantCl.every(id => cardsAll.find(c => c.id === id).getAttribute('data-status') === 'claimed'), wantCl.join(','));
+    const wantDo = expectUi('休眠 = oracle', { status: 'dormant' }, '休眠5');
+    check('休眠包含 005，且都是 data-status=dormant 的卡', wantDo.includes('005') && wantDo.every(id => cardsAll.find(c => c.id === id).getAttribute('data-status') === 'dormant'), wantDo.join(','));
+    restore();
+    expectUi('还原数据后全部可见', {});
+  } else {
+    check('场景 5：需要 001/002/004/005 四张卡', false, cardsAll.map(c => c.id).join(','));
+  }
+}
+
+// ---------- 6) 风格下拉（若存在该选项） ----------
+{
+  const opt = [...byId['f-genre'].children || []];
+  if (has('003')) {
+    const w = expectUi('风格=奇幻/轻悬疑 → 与 oracle 一致', { genre: '奇幻 / 轻悬疑' }, '奇幻');
+    check('风格=奇幻/轻悬疑 → 只剩 003', same(w, ['003']), w.join(','));
+  }
+  expectUi('风格重置', {});
+}
+
+// ---------- 7) 排序（按当前 data-* 属性，与 oracle 比较顺序） ----------
+expectUi('排序 时长短→长 = oracle', { sort: 'dur-asc' });
+expectUi('排序 时长长→短 = oracle', { sort: 'dur-desc' });
+expectUi('排序 券数从高到低 = oracle', { sort: 'votes' });
+expectUi('排序 编号从新到旧 = oracle', { sort: 'new' });
+expectUi('排序 恢复默认 = oracle', { sort: 'rank' });
+
+// ---------- 8) 搜索 ----------
+if (has('001') && has('002')) {
+  const s002 = modelOf('002').search;
+  const s001 = modelOf('001').search;
+  if (s002.includes('渡轮')) {
+    const w = expectUi('搜索「渡轮」→ 与 oracle 一致', { q: '渡轮' }, '渡轮');
+    check('搜索「渡轮」→ 只剩 002', same(w, ['002']), w.join(','));
+  }
+  if (s001.includes('盲人')) {
+    const w = expectUi('搜索钩子里的「盲人」→ 与 oracle 一致', { q: '盲人' }, '盲人');
+    check('搜索「盲人」→ 只剩 001', same(w, ['001']), w.join(','));
+  }
+}
+expectUi('清空搜索 → 全部可见', { q: '' });
+
+// ---------- 9) 详情面板：点「看分镜」打开 overlay 并写入对应详情 HTML ----------
+{
+  const anyId = cardsAll.length ? cardsAll[0].id : '001';
+  const openBtn = new El('button', '', { 'data-open': anyId });
+  openBtn.classList.add('btn'); openBtn.parent = grid;
+  grid.dispatch('click', { target: openBtn });
+  check('点 data-open → 详情弹层打开并有内容', byId['overlay'].classList.contains('open') && byId['detail-content'].innerHTML.length > 50, byId['detail-content'].innerHTML.slice(0, 80));
+  byId['detail-close'].dispatch('click', {});
+  check('点关闭 → 弹层关闭', !byId['overlay'].classList.contains('open'));
+}
+
+// ---------- 10) 筛选计数 ----------
 check('筛选计数存在', /显示 \d+ \/ \d+ 部/.test(byId['f-count'].textContent), byId['f-count'].textContent);
 
 // ---------- 输出结果 ----------

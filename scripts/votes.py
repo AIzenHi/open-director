@@ -29,6 +29,8 @@
   或贴了 http(s) 样片链接）；② 主理人已 `/confirm @导演`（进入制作期，由主理人
   `/release` 管理）。两个条件都没有、且过了截止时间，才由每日 cron 自动释放回池。
   主理人可 `/extend` 顺延一次：新截止 = max(批准时间, 原截止) + 7 天。
+- 「导演认领中」标签：只在锁定期内、尚未被主理人 `/confirm` 时挂着；确认后摘掉，只留
+  「状态:已认领」。`/unclaim`、`/release`、到期释放后同样摘掉。
 - 状态标签：提案有效券数 ≥ 50 且仍处于「状态:征集中/状态:休眠/状态:冲刺开机」时
   自动改「状态:冲刺开机」（撤回后掉回门槛以下则退回征集中）；「状态:已认领 /
   状态:试映中 / 状态:已上映 / 状态:未过审」属人工状态，脚本**不会**自动改动。
@@ -65,8 +67,9 @@ MANUAL_STATUSES = frozenset({STATUS_CLAIMED, STATUS_SCREENING, STATUS_RELEASED, 
 # 自动状态：脚本可以在「征集中 ↔ 冲刺开机」之间按券数切换；「休眠」保持到券数重新达标。
 AUTO_STATUSES = frozenset({STATUS_COLLECTING, STATUS_DORMANT, STATUS_SPRINT})
 
-CLAIM_LABEL = "导演认领中"
+CLAIM_LABEL = "导演认领中"          # 锁定期内、尚未被主理人 /confirm 的认领才挂；确认后摘掉
 LABEL_CLAIM_REQUEST = "认领招募"
+LABEL_REDLINE_HOLD = "红线待改"       # 标题/摘要命中公开红线禁词 → 不进展厅，改干净后机器人自动摘掉
 
 # 指令词全表：只认第一行开头的固定写法，后面的自然语言（制作思路等）原样保留。
 # 绝不求值、不执行：只做字符串匹配和严格的十进制数字解析。
@@ -671,7 +674,8 @@ class Ledger:
                 out.append(STATUS_COLLECTING)  # 券被撤回、掉回门槛以下 → 退回征集中
             else:
                 out.append(status)  # 征集中保持征集中；休眠保持休眠（等主理人或新券再唤醒）
-        if claim_state == "active":
+        # 「导演认领中」只表示「锁定期内、还等主理人确认」：/confirm 确认后摘掉，只留「状态:已认领」。
+        if claim_state == "active" and not (state.claim is not None and state.claim.confirmed):
             out.append(CLAIM_LABEL)
         return out
 
@@ -758,12 +762,14 @@ class Ledger:
         if claim and claim_state == "active":
             if claim.confirmed:
                 status_txt = f"，主理人已于 {parse_dt(claim.confirmed_at).strftime('%Y-%m-%d %H:%M') if claim.confirmed_at else '—'} 确认，制作中"
-            elif claim.last_progress_at:
-                status_txt = f"，已有明确进度（{parse_dt(claim.last_progress_at).strftime('%Y-%m-%d %H:%M')}），不再自动释放"
+                claim_line = f"导演：@{claim.director}（{status_txt[1:]}" + ("，已顺延一次" if claim.extended else "") + "）"
             else:
-                status_txt = f"，锁定到 {parse_dt(claim.deadline).strftime('%Y-%m-%d %H:%M')} 北京时间，待主理人确认"
-            claim_line = (f"导演认领中：@{claim.director}（{status_txt}"
-                          + ("，已顺延一次" if claim.extended else "") + "）")
+                if claim.last_progress_at:
+                    status_txt = f"，已有明确进度（{parse_dt(claim.last_progress_at).strftime('%Y-%m-%d %H:%M')}），不再自动释放"
+                else:
+                    status_txt = f"，锁定到 {parse_dt(claim.deadline).strftime('%Y-%m-%d %H:%M')} 北京时间，待主理人确认"
+                claim_line = (f"导演认领中：@{claim.director}（{status_txt}"
+                              + ("，已顺延一次" if claim.extended else "") + "）")
         elif claim and claim_state == "expired":
             claim_line = f"上一任认领（@{claim.director}）到期未交样片或明确进度，已释放回池，欢迎重新认领导演。"
         else:

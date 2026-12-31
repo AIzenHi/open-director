@@ -216,7 +216,8 @@ class TestSiteOffline(unittest.TestCase):
         c99 = next(c for c in cards if 'data-id="issue-99"' in c)
         self.assertIn('data-community="1"', c99)
         self.assertIn('data-status="sprint"', c99)
-        self.assertIn('data-rec="1"', c99)  # 有活跃认领 → 招募导演命中
+        # R2-N1：「招募导演」= 还缺导演的提案 → 已有活跃认领的 issue-99 不在招募池（data-rec=0）
+        self.assertIn('data-rec="0"', c99)
         self.assertIn('data-votes="60"', c99)
         self.assertIn('data-id="issue-100"', html_text)
         # 详情：摘要正文、来源 Issue 号、共创者名单、跳转 Issue 的链接
@@ -309,17 +310,98 @@ class TestSiteOffline(unittest.TestCase):
         self.assertIn("已释放回池", d["003"])
         self.assertIn("还没有导演认领", d["004"])
         self.assertIn("锁定 7 天", d["004"])
-        # 活跃认领的两条卡片带 data-rec=1；过期的不带
+        # R2-N1「招募导演」= 还缺导演的提案：有活跃认领的 001/002 → data-rec=0；
+        # 认领过期释放的 003、从没人认领的 004 → data-rec=1（回到招募池）。
         cards = {m.group(1): m.group(0) for m in re.finditer(r'<article class="card" data-id="([^"]+)"[^>]*>', html_text)}
-        self.assertIn('data-rec="1"', cards["001"])
-        self.assertIn('data-rec="1"', cards["002"])
-        self.assertIn('data-rec="0"', cards["003"])
-        self.assertIn('data-rec="0"', cards["004"])
+        self.assertIn('data-rec="0"', cards["001"])
+        self.assertIn('data-rec="0"', cards["002"])
+        self.assertIn('data-rec="1"', cards["003"])
+        self.assertIn('data-rec="1"', cards["004"])
+        # 过期释放的提示在详情里出现（R2-N3a：claim_status 透传给展厅）
+        self.assertIn("已释放回池", d["003"])
+
+    def test_claim_status_expired_shows_released_hint_from_real_snapshot(self):
+        # R2-N3a：真实快照（机器人写出的 snapshot-demo：005 是「认领过期」、claim=None、claim_status=expired）
+        # 详情里应显示「上一任已释放回池」，而不是「还没有导演认领」；冲刺卡同理。
+        snap = json.loads((FIXTURES / "snapshot-demo.json").read_text(encoding="utf-8"))
+        p005 = next(x for x in snap["proposals"] if x["slug"] == "005-fixture")
+        self.assertIsNone(p005["claim"])
+        self.assertEqual(p005["claim_status"], "expired")
+        # 让 005 休眠但券到门槛、进冲刺区，验证冲刺卡文案；同时应带 data-rec=1（回到招募池）
+        p005["votes"] = 60
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "snap.json"
+            sp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            html_text = _build(Path(td) / "_site", snapshot=sp, now="2026-12-31T12:00:00+08:00")
+        d = json.loads(re.search(r'<script id="detail-data" type="application/json">(.*?)</script>', html_text, re.S).group(1))
+        self.assertIn("上一任导演到期未交样片或明确进度，已释放回池", d["005"])
+        self.assertNotIn("还没有导演认领", d["005"])
+        self.assertIn('class="sprint-card" data-id="005"', html_text)
+        self.assertIn("上一任导演到期未交样片或进度，已释放回池——现在缺一位导演", html_text)
+        m = re.search(r'<article class="card" data-id="005"[^>]*>', html_text)
+        self.assertIn('data-rec="1"', m.group(0))  # 过期释放后回到招募导演池
+
+    def test_recruiting_filter_semantics_unclaimed_side(self):
+        # R2-N1：招募导演 = 还没人认领的提案；已认领/已上映/已过审不在里面
+        from scripts.build_site import build_data, render_html
+        import datetime as dt
+        from scripts.config import BEIJING
+        base = {"issue_url": "https://github.com/AIzenHi/open-director/issues/7", "title": "提案：T", "excerpt": "干净摘要。", "votes": 1, "voters": 1, "labels": ["提案"]}
+        snap = {"generated_at": "2026-12-31T12:00:00+08:00", "threshold": 50, "monthly_slots": 2, "proposals": [
+            # slug 不能以 3 位编号开头（否则会被当成种子提案目录前缀匹配掉）
+            dict(base, slug="community-a", issue_number=1, status="状态:征集中", claim=None),  # 未认领 → 招募
+            dict(base, slug="community-b", issue_number=2, status="状态:冲刺开机", claim=None),  # 冲刺、未认领 → 招募
+            dict(base, slug="community-c", issue_number=3, status="状态:已认领", claim={"director": "d", "deadline": "2027-01-05T10:00:00+08:00", "confirmed": True, "status": "active"}),  # 已认领 → 不招募
+            dict(base, slug="community-d", issue_number=4, status="状态:征集中", claim={"director": "e", "deadline": "2027-01-05T10:00:00+08:00", "confirmed": False, "status": "active"}),  # 锁定中 → 不招募（有人了）
+            dict(base, slug="community-e", issue_number=5, status="状态:休眠", claim=None, claim_status="expired", labels=["提案", "状态:休眠", "导演认领中"]),  # 过期释放 → 招募
+            dict(base, slug="community-f", issue_number=6, status="状态:已上映", claim=None),  # 已上映 → 不招募
+            dict(base, slug="community-g", issue_number=7, status="状态:未过审", claim=None),  # 未过审 → 不招募
+            dict(base, slug="community-h", issue_number=8, status="状态:试映中", claim=None),  # 试映中 → 不招募
+        ]}
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "s.json"
+            sp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            data = build_data(CFG, ROOT / "proposals", sp, Path(td) / "none.json", ROOT / "scripts" / "proposals_catalog.json",
+                              dt.datetime(2026, 12, 31, 12, 0, tzinfo=BEIJING))
+            html_text = render_html(data, CFG)
+        rec = {p["id"] for p in data["proposals"] if p["is_recruiting"] and p["community"]}
+        self.assertEqual(rec, {"issue-1", "issue-2", "issue-5"})
+        for cid, rec_flag in [("issue-1", "1"), ("issue-2", "1"), ("issue-3", "0"), ("issue-4", "0"), ("issue-5", "1"), ("issue-6", "0"), ("issue-7", "0"), ("issue-8", "0")]:
+            m = re.search(rf'<article class="card" data-id="{cid}"[^>]*>', html_text)
+            self.assertIn(f'data-rec="{rec_flag}"', m.group(0), cid)
+
+    def test_contributors_flow_from_data_files_to_site(self):
+        # R2-N3c：data/contributors.json（按 slug / Issue 号）与 releases.json 同提案 contributors 合并进 snapshot 的 contributors，
+        # 展厅详情「共创者名单」就能显示出来（不再是恒空态）。
+        from scripts.update_ledger import build_snapshot
+        from scripts import votes as V
+        ledger = V.Ledger(CFG)
+        ledger.ensure_proposal(12, title="提案：雨的第七种写法", url="https://github.com/AIzenHi/open-director/issues/12", labels=["提案", "状态:征集中"])
+        issues = {12: {"number": 12, "title": "提案：雨的第七种写法", "html_url": "https://github.com/AIzenHi/open-director/issues/12",
+                       "body": "<!-- slug: 001-雨的第七种写法 -->\n正文", "labels": ["提案", "状态:征集中"], "comments": [], "user": "AIzenHi"}}
+        table = {"001-雨的第七种写法": ["alice", {"github": "bob", "type": "分镜"}], "#12": ["carol"]}
+        releases = [{"title": "成片", "director": "d", "proposer": "p", "contributors": ["dave", "@alice"], "video_url": "https://example.com/v", "proposal": "001-雨的第七种写法"},
+                    {"title": "别的片", "contributors": ["frank"], "video_url": "https://example.com/v2", "proposal": "002-other"}]
+        snap = build_snapshot(CFG, ledger, issues, "2026-12-31T12:00:00+08:00", releases, contributors=table)
+        contrib = snap["proposals"][0]["contributors"]
+        gh = [c["github"] if isinstance(c, dict) else c for c in contrib]
+        self.assertEqual(gh, ["alice", "bob", "carol", "dave"])  # 合并 + 去重（@alice 与 alice 算同一个）
+        self.assertEqual(contrib[1], {"github": "bob", "type": "分镜"})
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "s.json"
+            sp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            html_text = _build(Path(td) / "_site", snapshot=sp, now="2026-12-31T12:00:00+08:00")
+        d = json.loads(re.search(r'<script id="detail-data" type="application/json">(.*?)</script>', html_text, re.S).group(1))
+        detail = d["001"]
+        for u in ("@alice", "@bob", "@carol", "@dave"):
+            self.assertIn(u, detail)
+        self.assertIn("分镜", detail)
+        self.assertNotIn("还没有共创贡献者", detail)
 
     def test_build_site_uses_only_stdlib(self):
         src = (ROOT / "scripts" / "build_site.py").read_text(encoding="utf-8")
         imports = set(re.findall(r"^\s*(?:import|from)\s+([A-Za-z_][\w.]*)", src, re.M))
-        allowed = {"__future__", "argparse", "html", "json", "re", "sys", "datetime", "pathlib", "typing", "scripts", "scripts.config", "scripts.votes", "webbrowser"}
+        allowed = {"__future__", "argparse", "html", "json", "re", "sys", "datetime", "pathlib", "typing", "scripts", "scripts.config", "scripts.votes", "scripts.check_public_redlines", "webbrowser"}
         self.assertTrue(imports, "没解析到 import？")
         self.assertTrue(imports <= allowed, f"出现了非标准库/意外 import：{imports - allowed}")
 

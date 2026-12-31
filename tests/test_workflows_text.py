@@ -88,13 +88,48 @@ class TestWorkflows(unittest.TestCase):
         self.assertNotIn("eval(", src)
         self.assertNotIn("exec(", src)
 
+    def test_workflow_does_not_interpolate_events_into_run(self):
+        t = read("workflows/vote-ledger.yml")
+        self.assertNotRegex(t, r"\$\{\{\s*github\.event\.")
+        self.assertIn("run: python scripts/update_ledger.py", t)
+
     def test_pages_dispatch_wired_after_data_change(self):
         src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")
         self.assertIn("def dispatch_pages(", src)
         self.assertIn("if (report[\"ledger_written\"] or report[\"snapshot_written\"]) and not dry_run:", src)
         # 数据没变就不触发 Pages；评论事件与 cron 都经过 sync_all
         self.assertIn("def sync_all(", src)
-        self.assertIn("report = sync_all(client, repo, cfg, state, now, dry_run=False)", src)
+        self.assertIn("def process_event(", src)
+        self.assertIn("report = sync_all(", src)
+        # main() 与 process_comment_event 都走统一入口 process_event（含 trigger_comment_id）
+        self.assertIn("trigger_comment_id=event_trigger_comment_id(ev)", src)
+        self.assertIn("report = process_event(client, repo, cfg, event, now, dry_run=False)", src)
+
+    def test_vote_ledger_listens_comment_edit_delete_and_issue_events(self):
+        # R2-N5：评论编辑/删除、Issue 编辑/标签变更都要能即时触发重算
+        t = read("workflows/vote-ledger.yml")
+        ics = re.search(r"issue_comment:\s*\n(?:\s+#.*\n)*\s+types:\s*\[([^\]]+)\]", t)
+        self.assertIsNotNone(ics, "issue_comment 缺 types")
+        types = [x.strip() for x in ics.group(1).split(",")]
+        for want in ("created", "edited", "deleted"):
+            self.assertIn(want, types)
+        iss = re.search(r"\n  issues:\s*\n(?:\s+#.*\n)*\s+types:\s*\[([^\]]+)\]", t)
+        self.assertIsNotNone(iss, "缺少 issues 触发器")
+        itypes = [x.strip() for x in iss.group(1).split(",")]
+        for want in ("edited", "labeled", "unlabeled"):
+            self.assertIn(want, itypes)
+
+    def test_self_loop_guards_in_script(self):
+        src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")
+        # 机器人自己的事件（sender 是 bot）在脚本里跳过；issues 事件只处理白名单 action
+        self.assertIn("def is_bot_user(", src)
+        self.assertIn("sender 是机器人（防自循环）", src)
+        self.assertIn("\"edited\", \"labeled\", \"unlabeled\", \"opened\", \"reopened\"", src)
+        # 写 data/ 前红线复检 + 隔离
+        self.assertIn("def compute_quarantine(", src)
+        self.assertIn("def redline_scan(", src) if "def redline_scan(" in src else self.assertIn("redline_scan(", src)
+        self.assertIn("拒绝写入", src)
+        self.assertIn("LABEL_REDLINE_HOLD", src)
 
     def test_retry_and_idempotency_helpers_present(self):
         src = (ROOT / "scripts" / "update_ledger.py").read_text(encoding="utf-8")

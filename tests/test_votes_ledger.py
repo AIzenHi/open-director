@@ -370,7 +370,7 @@ class TestClaimLock(unittest.TestCase):
         self.assertEqual(ledger.proposals[n].claim_status(day(31)), "active")
         labels = ledger.desired_labels(ledger.proposals[n], day(31))
         self.assertIn(STATUS_CLAIMED, labels)
-        self.assertIn(CLAIM_LABEL, labels)
+        self.assertNotIn(CLAIM_LABEL, labels)  # 确认后不再挂「导演认领中」
         # 只有主理人 /release 能结束
         self.assertEqual(vote(ledger, n, "AIzenHi", "/release 项目取消", day(31)).status, "ok")
         self.assertNotIn(CLAIM_LABEL, ledger.desired_labels(ledger.proposals[n], day(31)))
@@ -433,7 +433,14 @@ class TestClaimLock(unittest.TestCase):
         self.assertEqual(r.status, "ok")
         labels = ledger.desired_labels(ledger.proposals[n], day(28, 17))
         self.assertIn(STATUS_CLAIMED, labels)
-        self.assertIn(CLAIM_LABEL, labels)
+        # R2-N3b：确认后摘掉「导演认领中」，只留状态标签
+        self.assertNotIn(CLAIM_LABEL, labels)
+        self.assertEqual(labels, [STATUS_CLAIMED])
+        # 确认前（锁定期内）是挂着的
+        ledger2, n2 = new_ledger()
+        vote(ledger2, n2, "sam", "/claim 我来", day(28, 15))
+        self.assertEqual(ledger2.desired_labels(ledger2.proposals[n2], day(28, 15)), [STATUS_COLLECTING, CLAIM_LABEL])
+        self.assertIn(CLAIM_LABEL, ledger2.label_changes(ledger2.proposals[n2], day(28, 15))["add"])
 
     def test_claim_rejected_on_released_or_rejected_issue(self):
         for manual in (STATUS_RELEASED, STATUS_REJECTED, STATUS_SCREENING):

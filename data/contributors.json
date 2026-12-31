@@ -1,0 +1,4 @@
+{
+  "_doc": "共创者名单登记表（可选）：key 为种子提案目录名或 Issue 号，value 为贡献者列表。格式：[\"github_login\", {\"github\": \"login\", \"type\": \"分镜\"}]。机器人同步时会合并进 data/snapshot.json 的 contributors；已上映清单 data/releases.json 里同提案的 contributors 也会自动并入。留空就是空态（展厅显示「还没有共创贡献者」）。",
+  "contributors": {}
+}

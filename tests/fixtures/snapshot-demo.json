@@ -47,7 +47,9 @@
         "状态:征集中"
       ],
       "status": "状态:冲刺开机",
-      "claim": null
+      "claim_status": "released",
+      "claim": null,
+      "contributors": []
     },
     {
       "slug": "003-fixture",
@@ -64,6 +66,7 @@
         "状态:征集中"
       ],
       "status": "状态:已认领",
+      "claim_status": "active",
       "claim": {
         "director": "sam-p14",
         "deadline": "2027-01-04T15:00:00+08:00",
@@ -73,7 +76,8 @@
         "last_progress_at": "",
         "last_delivery_at": "",
         "confirmed_at": "2026-12-28T16:00:00+08:00"
-      }
+      },
+      "contributors": []
     },
     {
       "slug": "005-fixture",
@@ -90,7 +94,9 @@
         "状态:休眠"
       ],
       "status": "状态:休眠",
-      "claim": null
+      "claim_status": "expired",
+      "claim": null,
+      "contributors": []
     }
   ],
   "releases": [],

@@ -31,11 +31,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts.check_public_redlines import scan_text as redline_scan  # noqa: E402
 from scripts.config import BEIJING, Config, load_config, parse_dt  # noqa: E402
 from scripts.votes import (  # noqa: E402
     LABEL_CLAIM_REQUEST, STATUS_CLAIMED, STATUS_COLLECTING, STATUS_DORMANT, STATUS_LABELS, STATUS_REJECTED,
     STATUS_RELEASED, STATUS_SCREENING, STATUS_SPRINT,
 )
+
+# 人工状态（已有主/已上映/未过审）不算「招募导演」
+NOT_RECRUITING_STATUSES = frozenset({STATUS_CLAIMED, STATUS_SCREENING, STATUS_RELEASED, STATUS_REJECTED})
 
 PAGES_SUFFIX = "https://aizenhi.github.io/open-director/"
 ISSUE_NEW = "https://github.com/AIzenHi/open-director/issues/new?template=proposal.yml"
@@ -303,17 +307,24 @@ def _add_field_defaults(p: dict[str, Any], cfg: Config, snapshot: dict[str, Any]
     claim = claim_raw if (isinstance(claim_raw, dict) and claim_raw.get("status", "active") == "active") else None  # 只有活跃认领才算「导演认领中」
     labels = list(snap.get("labels", [])) if snap else []
     users, types = _norm_container(snap.get("contributors") if snap else None)
+    status_group = STATUS_GROUP.get(status, "collecting")
+    # R2-N1「招募导演」= 还在找导演的提案：眼下没有活跃认领，且不在人工状态（已认领/试映/上映/未过审）里。
+    #   认领过期/被释放（claim_status=expired/released）→ 回到招募池；已认领（claim 在）→ 不在招募池。
+    prior = str((snap or {}).get("claim_status") or "") if snap else ""
+    if not prior and isinstance(claim_raw, dict):
+        prior = str(claim_raw.get("status") or "")
+    is_recruiting = (claim is None) and (status not in NOT_RECRUITING_STATUSES)
     p.update({
         "votes": votes,
         "issue_number": issue_number,
         "issue_url": issue_url,
         "has_issue": bool(issue_number),
         "status": status,
-        "status_group": STATUS_GROUP.get(status, "collecting"),
+        "status_group": status_group,
         "is_released": status == STATUS_RELEASED,
-        "is_recruiting": (LABEL_CLAIM_REQUEST in labels) or (claim is not None),
+        "is_recruiting": is_recruiting,
         "claim": claim,
-        "claim_prev_status": (claim_raw.get("status", "active") if isinstance(claim_raw, dict) else ""),
+        "claim_prev_status": prior if claim is None and prior in ("expired", "released") else "",
         "labels": labels,
         "voters": int(snap.get("voters", 0)) if snap else 0,
         "pct": min(100, round(votes * 100 / max(int(snapshot.get("threshold", cfg.threshold) or 1), 1))),
@@ -364,7 +375,14 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
         prefix = p["dir"].split("-", 1)[0]
         cat = catalog.get(p["dir"], {})
         # 匹配顺序：目录名（完整 slug）→ slug 的 3 位编号前缀（如 001-fixture 对应 001-雨的第七种写法）
-        snap = snap_by_slug.get(p["dir"]) or snap_by_slug.get(p["dir"].split("-", 1)[0]) or snap_by_prefix.get(prefix) or (snap_by_number.get(int(prefix)) if prefix.isdigit() else None)
+        # → 无 slug 的条目按 Issue 号兜底（仅当该条目的 slug 为空或以本目录编号开头时；否则 Issue #1 的社区提案
+        # 会被误当成种子 001）。
+        snap = snap_by_slug.get(p["dir"]) or snap_by_slug.get(p["dir"].split("-", 1)[0]) or snap_by_prefix.get(prefix)
+        if snap is None and prefix.isdigit():
+            cand = snap_by_number.get(int(prefix))
+            cand_slug = str((cand or {}).get("slug", ""))
+            if cand is not None and (not cand_slug or cand_slug == prefix or cand_slug.startswith(prefix + "-")):
+                snap = cand
         if snap is not None:
             matched_snap_ids.add(id(snap))
         p = dict(p)
@@ -403,7 +421,10 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
         proposals.append(p)
 
     # ---- 社区 Issue 提案：snapshot 里有、但本地 proposals/ 没有对应目录的条目 ----
+    # R2-B1 纵深兜底：机器人写 snapshot 前已隔离红线命中项；这里再扫一遍 title/excerpt，
+    # 命中就整条不渲染（防有人手工往 data/snapshot.json 塞脏数据绕过机器人）。
     community: list[dict[str, Any]] = []
+    blocked_community = 0
     for snap in snapshot.get("proposals", []):
         if id(snap) in matched_snap_ids:
             continue
@@ -412,6 +433,9 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
         if title.startswith("提案："):
             title = title[len("提案："):].strip() or title
         excerpt = str(snap.get("excerpt", "") or "")
+        if redline_scan(title + "\n" + excerpt, "snapshot-prop", allow_blocks=False):
+            blocked_community += 1
+            continue
         p = {
             "dir": "",
             "path": None,
@@ -444,6 +468,8 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
         community.append(p)
     community.sort(key=lambda x: (-x["votes"], x["id"]))
     proposals.extend(community)
+    # 统一兜底：任何要渲染的标题/公开文案命中红线的一律不渲染（种子来自仓库内已扫描文件，正常不会命中）。
+    proposals = [x for x in proposals if not redline_scan(f"{x['title']}\n{x.get('short', '')}\n{x.get('subtitle', '')}", "site-prop", allow_blocks=False)]
 
     # 已上映墙
     releases: list[dict[str, Any]] = []
@@ -456,6 +482,9 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
                 vid = _safe_url(str(r.get("video_url", "")))
                 if not vid:
                     continue  # 没有成片外链的不上墙
+                rel_text = "\n".join(str(r.get(k, "")) for k in ("title", "director", "proposer", "note", "proposal", "ai_label")) + "\n" + str(r.get("contributors") or "")
+                if redline_scan(rel_text, "releases", allow_blocks=False):
+                    continue  # 纵深兜底：已上映条目含红线词不上墙
                 users, _t = _norm_container(r.get("contributors"))
                 releases.append({
                     "title": str(r.get("title", "未命名")),
@@ -502,8 +531,9 @@ def build_data(cfg: Config, proposals_dir: Path, snapshot_path: Path, releases_p
     }
     return {
         "proposals": proposals,
-        "seed_count": len(proposals) - len(community),
-        "community_count": len(community),
+        "seed_count": sum(1 for x in proposals if not x.get("community")),
+        "community_count": sum(1 for x in proposals if x.get("community")),
+        "blocked_community": blocked_community,
         "ranked": ranked,
         "sprint": sprint,
         "genres": genres,
@@ -1205,7 +1235,7 @@ footer a {{ color: var(--muted); }}
       var st = c.getAttribute('data-status');
       if (state.status !== 'all') {{
         if (state.status === 'recruiting') {{
-          ok = ok && c.getAttribute('data-rec') === '1';  // 招募导演：挂「认领招募」标签或有活跃认领
+          ok = ok && c.getAttribute('data-rec') === '1';  // 招募导演：还缺导演的提案（没有活跃认领，且不在已认领/试映/已上映/未过审）
         }} else if (state.status === 'released') {{
           ok = ok && c.getAttribute('data-released') === '1';
         }} else if (state.status === 'sprint') {{
@@ -1266,7 +1296,9 @@ def main(argv: list[str] | None = None) -> int:
     index = out_dir / "index.html"
     index.write_text(html_text, encoding="utf-8", newline="\n")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
-    print(f"生成 {index}（{len(html_text.encode('utf-8'))} 字节，{len(data['proposals'])} 部提案（种子 {data['seed_count']} + 社区 {data['community_count']}），冲刺 {len(data['sprint'])} 部，已上映 {len(data['releases'])} 部，快照={'有' if data['has_snapshot'] else '无（离线模式）'}）")
+    blocked = data.get("blocked_community", 0)
+    blocked_note = f"，红线拦截 {blocked} 条" if blocked else ""
+    print(f"生成 {index}（{len(html_text.encode('utf-8'))} 字节，{len(data['proposals'])} 部提案（种子 {data['seed_count']} + 社区 {data['community_count']}），冲刺 {len(data['sprint'])} 部，已上映 {len(data['releases'])} 部，快照={'有' if data['has_snapshot'] else '无（离线模式）'}{blocked_note}）")
     if args.open:
         import webbrowser
         webbrowser.open(index.as_uri())

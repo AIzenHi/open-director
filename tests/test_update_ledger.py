@@ -77,6 +77,9 @@ class TestFixtureFlow(unittest.TestCase):
         self.assertEqual(it["claim"]["director"], "sam-p14")
         self.assertTrue(it["claim"]["confirmed"])
         self.assertNotIn("状态:冲刺开机", it["labels_after"])
+        # R2-N3b：确认后不再与「导演认领中」并存
+        self.assertNotIn("导演认领中", it["labels_after"])
+        self.assertEqual(it["labels_after"], ["提案", "状态:已认领"])
 
     def test_claimed_issue_with_50_votes_not_auto_changed(self):
         it = self.by_num[15]

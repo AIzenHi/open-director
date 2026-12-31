@@ -21,6 +21,30 @@
 5. 数据有变化时，用 workflow_dispatch 显式触发 Pages 重建（机器人用 GITHUB_TOKEN 的提交
    不会再触发 push 类工作流，所以必须显式 dispatch）。
 
+公开红线隔离（UGC 防线）
+-----------------------
+- 社区提案的标题/摘要是用户可控文本。写进 data/、进展厅之前，先用
+  scripts.check_public_redlines.scan_text 扫描 title 与摘要：
+  命中身份标签禁词/隐私串的提案**整条隔离**——不写进 data/snapshot.json，data/ledger.json
+  里的标题换成占位，不进展厅卡片/冲刺区；Issue 上挂 `红线待改` 标签并发一条去重提醒
+  （提醒里不回显命中词）。改干净后（Issue edited 事件 / 评论 / 每日 cron 任一触发）
+  自动摘掉标签并恢复进展厅。
+- build_site.py 渲染社区条目前会再扫一遍（纵深兜底，防有人手工往 snapshot 塞脏数据）。
+
+reaction 只发当次触发的评论
+--------------------------
+- 👍 reaction 只发给「本次触发事件的那条新评论」（`trigger_comment_id`），不会给全部历史
+  投票重发；每日 cron / workflow_dispatch 不发任何 reaction。避免历史票越多、每条请求
+  越打爆 GITHUB_TOKEN 每小时限额。
+
+事件
+----
+- `issue_comment`：created（记账 + 对触发评论点 👍）/ edited / deleted（重放重算）。
+- `issues`：edited / labeled / unlabeled（主理人改标题/正文/标签后即时重算；机器人自己
+  改正文、加标签产生的事件按 sender 是 bot 直接跳过，不会自循环）。
+- `schedule` / `workflow_dispatch`：全量重建。
+- 所有事件都走同一条 collect_state → sync_all 路径，数据没变就不提交、不 dispatch。
+
 边界
 ----
 - 只用标准库（urllib）；只认固定指令，绝不执行评论里的任何代码或 shell。
@@ -31,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -48,12 +73,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import votes as V  # noqa: E402
+from scripts.check_public_redlines import scan_text as redline_scan  # noqa: E402
 from scripts.config import BEIJING, Config, beijing_date, load_config, parse_dt  # noqa: E402
 
 API_DEFAULT = "https://api.github.com"
 PROPOSAL_LABEL = "提案"
 RECEIPT_MARK = "<!-- receipt:{} -->"
 EXPIRED_MARK = "<!-- claim-expired:{}:{} -->"
+REDLINE_HOLD_MARK = "<!-- redline-hold:{} -->"
 SLUG_RE = re.compile(r"<!--\s*slug:\s*([\w\-.\u4e00-\u9fff]+)\s*-->")
 RETRY_STATUS = (403, 429, 500, 502, 503, 504)
 
@@ -168,6 +195,22 @@ def is_bot_comment(c: dict[str, Any]) -> bool:
     return str(user.get("login", "")).lower().endswith("[bot]")
 
 
+def is_bot_user(user: dict[str, Any] | None) -> bool:
+    """GitHub 事件里的 user/sender 对象是不是机器人（github-actions[bot] 等）。"""
+    user = user or {}
+    if user.get("type") == "Bot":
+        return True
+    return str(user.get("login", "")).lower().endswith("[bot]")
+
+
+def redline_hit(*texts: str) -> list[dict[str, Any]]:
+    """对候选公开文本做红线扫描（身份标签禁词 + 隐私串）；返回命中列表，空表示干净。"""
+    joined = "\n".join(str(t) for t in texts if t)
+    if not joined.strip():
+        return []
+    return redline_scan(joined, "proposal", allow_blocks=False)
+
+
 def normalize_comment(c: dict[str, Any]) -> dict[str, Any]:
     if "author" in c and "created_at" in c and "id" in c:
         return {"id": int(c["id"]), "author": str(c["author"]), "body": str(c.get("body", "")),
@@ -199,16 +242,131 @@ def _excerpt(body: str, limit: int = 160) -> str:
     return text[:limit]
 
 
-def build_snapshot(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, Any]], now: str, releases: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _alias_login(login: str) -> str:
+    """公开文件里要出现的 GitHub 用户名若命中隐私串（本机账号名等），换成稳定别名。"""
+    if not login or not redline_hit(login):
+        return login
+    return "user-" + hashlib.sha1(login.encode("utf-8")).hexdigest()[:8]
+
+
+def _safe_contributors(items: Any) -> list[Any]:
+    """过滤掉命中红线扫描的共创者条目（防止有人手工往数据文件里塞禁词）。"""
+    out: list[Any] = []
+    for item in items or []:
+        text = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False, sort_keys=True)
+        if not redline_hit(str(text)):
+            out.append(item)
+    return out
+
+
+def _release_is_clean(r: dict[str, Any]) -> bool:
+    fields = ("title", "director", "proposer", "note", "proposal", "released_at", "ai_label", "video_url")
+    text = "\n".join(str(r.get(k, "")) for k in fields)
+    text += "\n" + "\n".join(str(c) for c in (r.get("contributors") or []))
+    return not redline_hit(text)
+
+
+def load_contributors(path: Path | None = None) -> dict[str, list[Any]]:
+    """读 data/contributors.json：{slug 或 Issue 编号: [贡献者...]}（维护者登记，可选）。"""
+    p = path or (ROOT / "data" / "contributors.json")
+    if not p.exists():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    table = raw.get("contributors", raw) if isinstance(raw, dict) else {}
+    if not isinstance(table, dict):
+        return {}
+    return {str(k): (v if isinstance(v, list) else [v]) for k, v in table.items() if k and not str(k).startswith("_")}
+
+
+def _contributors_for(slug: str, number: int, issue_number: int, table: dict[str, list[Any]], releases: list[dict[str, Any]]) -> list[Any]:
+    """合并三处来源：data/contributors.json（按 slug / Issue 号）、已上映清单里同提案的 contributors。"""
+    out: list[Any] = []
+    for key in (slug, str(issue_number), f"#{issue_number}", str(number), f"#{number}"):
+        if key and key in table and not key.startswith("#0"):
+            out.extend(table[key])
+    rel_keys = {k for k in (slug, f"#{issue_number}", f"#{number}", str(issue_number), str(number)) if k}
+    for r in releases or []:
+        if str(r.get("proposal", "") or "") in rel_keys:
+            out.extend(r.get("contributors") or [])
+    # 去重（按 github/文本）
+    seen: set[str] = set()
+    merged: list[Any] = []
+    for item in out:
+        key = item.get("github", "") if isinstance(item, dict) else str(item)
+        key = str(key).strip().lstrip("@").lower()
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(item)
+    return _safe_contributors(merged)
+
+
+def compute_quarantine(ledger: V.Ledger, issues: dict[int, dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """R2-B1：找出「标题/摘要命中公开红线禁词」的提案（隔离名单）。
+
+    只扫描要写进公开文件的文本：Issue 标题、_excerpt(body) 摘要；slug 也扫一下（会写进 snapshot）。
+    命中 → 该提案不写进 snapshot（不进展厅卡片/冲刺区），ledger.json 里标题换成占位，
+    Issue 上挂「红线待改」标签并给提案人去重提醒；改干净后自动恢复。
+    """
+    out: dict[int, dict[str, Any]] = {}
+    for number, state in ledger.proposals.items():
+        issue = issues.get(number, {})
+        title = str(issue.get("title") or state.title or "")
+        body = str(issue.get("body") or "")
+        excerpt = _excerpt(body)
+        slug = extract_slug(body)
+        hits = redline_hit(title, excerpt, slug)
+        if hits:
+            # 标题/slug 命中（或其它无法归因到正文的命中）→ 需要人工/提案人改 Issue；渲染的提醒里不回显词。
+            unfixable = redline_hit(title, slug)
+            out[number] = {
+                "number": number,
+                "author": str(issue.get("user") or ""),
+                "words": sorted({str(h.get("word", "")) for h in hits}),
+                "count": len(hits),
+                "needs_issue_edit": bool(unfixable),
+            }
+    return out
+
+
+def redline_fingerprint(info: dict[str, Any]) -> str:
+    """隔离提醒的去重指纹：只由命中词集合算，不含禁词原文。"""
+    return hashlib.sha1(",".join(info.get("words") or []).encode("utf-8")).hexdigest()[:8]
+
+
+def redline_hold_marker(info: dict[str, Any]) -> str:
+    return REDLINE_HOLD_MARK.format(f"{info['number']}:{redline_fingerprint(info)}")
+
+
+def redline_hold_message(info: dict[str, Any]) -> str:
+    """给提案人的提醒（不回显命中的词原文）。"""
+    who = f"@{info['author']} " if info.get("author") else ""
+    return (
+        f"{who}你的提案标题或摘要里出现了公开红线禁词（身份标签或隐私串），按规则暂时不进展厅，"
+        "已挂「红线待改」标签。请修改标题或正文里对应的字词；改干净后机器人会自动摘掉标签并恢复进展厅，"
+        "不用重新提交。"
+    )
+
+
+def build_snapshot(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, Any]], now: str,
+                   releases: list[dict[str, Any]] | None = None,
+                   quarantined: dict[int, dict[str, Any]] | None = None,
+                   contributors: dict[str, list[Any]] | None = None) -> dict[str, Any]:
     data = ledger.to_dict(now)
-    day = beijing_date(now)
-    season = cfg.season_index(day)
+    quarantined = compute_quarantine(ledger, issues) if quarantined is None else quarantined
+    table = load_contributors() if contributors is None else contributors
+    clean_releases = [r for r in (releases or []) if isinstance(r, dict) and _release_is_clean(r)]
     props: list[dict[str, Any]] = []
     for p in data["proposals"]:
         number = p["number"]
+        if number in quarantined:
+            continue  # R2-B1：标题/摘要命中公开红线禁词 → 隔离，不进展厅
         issue = issues.get(number, {})
         state = ledger.proposals[number]
-        claim = state.claim if state.claim and state.claim_status(now) == "active" else None
+        claim_state = state.claim_status(now)
+        claim = state.claim if state.claim and claim_state == "active" else None
         slug = extract_slug(issue.get("body", "")) or f"issue-{number}"
         props.append({
             "slug": slug,
@@ -225,8 +383,11 @@ def build_snapshot(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, An
             "labels": list(state.labels),  # 同步后的标签（sync_all 会把加/去标签写回 state.labels）
             # to_dict 的 labels 是同步前的旧标签；这里按账本算出同步后的状态（满额 → 冲刺开机）。
             "status": next((l for l in ledger.desired_labels(state, now) if l in V.STATUS_LABELS), V.STATUS_COLLECTING),
+            # claim_status：active / expired / released，或 ""（从未认领）。展厅靠它区分
+            # 「上一任到期未交已释放」和「从来没人认领」。
+            "claim_status": claim_state or "",
             "claim": None if not claim else {
-                "director": claim.director,
+                "director": _alias_login(claim.director),
                 "deadline": claim.deadline,
                 "confirmed": claim.confirmed,
                 "extended": claim.extended,
@@ -235,6 +396,7 @@ def build_snapshot(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, An
                 "last_delivery_at": claim.last_delivery_at,
                 "confirmed_at": claim.confirmed_at,
             },
+            "contributors": _contributors_for(slug, number, number, table, clean_releases),
         })
     props.sort(key=lambda x: (0 if str(x["slug"]).startswith(("001", "002", "003", "004", "005")) else 1, x["slug"]))
     return {
@@ -254,7 +416,7 @@ def build_snapshot(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, An
         "season": data["season"],
         "config": data["config"],
         "proposals": props,
-        "releases": releases or [],
+        "releases": clean_releases,
     }
 
 
@@ -291,8 +453,13 @@ def add_reaction(client: GitHub, repo: str, comment_id: int, content: str = "+1"
             print(f"[warn] reaction 失败：{e}", file=sys.stderr)
 
 
-def sync_issue_state(client: GitHub, repo: str, cfg: Config, ledger: V.Ledger, state: V.ProposalState, issue: dict[str, Any], comments: list[dict[str, Any]], now: str, dry_run: bool = False) -> list[str]:
-    """把单个 Issue 的统计区、标签、回执同步到 GitHub。返回做了什么（便于 dry-run 打印）。"""
+def sync_issue_state(client: GitHub, repo: str, cfg: Config, ledger: V.Ledger, state: V.ProposalState, issue: dict[str, Any], comments: list[dict[str, Any]], now: str, dry_run: bool = False, trigger_comment_id: int | None = None, quarantine: dict[str, Any] | None = None) -> list[str]:
+    """把单个 Issue 的统计区、标签、回执同步到 GitHub。返回做了什么（便于 dry-run 打印）。
+
+    - quarantine：该提案命中公开红线禁词时的信息（标题/摘要不进展厅）→ 挂「红线待改」并去重提醒；
+      改干净后（quarantine 为空）自动摘掉标签。
+    - trigger_comment_id：只有这条评论会收到 👍 reaction（历史票不重发，避免打爆 GITHUB_TOKEN 限额）。
+    """
     actions: list[str] = []
     number = state.number
     body = str(issue.get("body") or "")
@@ -301,9 +468,18 @@ def sync_issue_state(client: GitHub, repo: str, cfg: Config, ledger: V.Ledger, s
     if new_body != body:
         actions.append("更新正文统计区")
         if not dry_run:
-            client.request("PATCH", f"/repos/{repo}/issues/{number}", {"body": new_body})
+            patch_issue_quietly(client, repo, number, {"body": new_body})
 
     changes = ledger.label_changes(state, now)
+    hold = V.LABEL_REDLINE_HOLD
+    have = set(state.labels)
+    # 红线暂扣标签：隔离中且还没挂 → 加；已恢复但仍挂着 → 删。
+    if quarantine and hold not in have:
+        if hold not in changes["add"]:
+            changes["add"].append(hold)
+    if not quarantine and hold in have:
+        if hold not in changes["remove"]:
+            changes["remove"].append(hold)
     for label in changes["add"]:
         actions.append(f"加标签 {label}")
         if not dry_run:
@@ -324,6 +500,17 @@ def sync_issue_state(client: GitHub, repo: str, cfg: Config, ledger: V.Ledger, s
         state.labels = [l for l in state.labels if l != label]
 
     bot_bodies = [c for c in comments if is_bot_comment(c)]
+    # 红线隔离提醒（带指纹标记去重；改干净后不再提醒；提醒正文不回显命中词）。
+    if quarantine and "skipped_needs_access" not in quarantine:
+        marker = redline_hold_marker(quarantine)
+        if not already_replied(bot_bodies, marker):
+            actions.append("红线提醒")
+            if not dry_run:
+                message = redline_hold_message(quarantine)
+                # 提醒里绝对不回显命中词（如果正文/标题原文有禁词，不引用原文）
+                safe_message = redline_scan(message, "notice", allow_blocks=False) and "（提醒文本命中红线，已省略细节）" or message
+                post_reply(client, repo, number, marker, safe_message)
+
     for r in state.receipts:
         if r.status in ("ok", "rejected", "info") and r.kind not in ("none",):
             marker = reply_marker(r.comment_id)
@@ -332,9 +519,18 @@ def sync_issue_state(client: GitHub, repo: str, cfg: Config, ledger: V.Ledger, s
                 actions.append(f"回执@{r.author}（{r.kind}/{r.status}）")
                 if not dry_run:
                     post_reply(client, repo, number, marker, f"@{r.author} {r.message}")
-            if r.status == "ok" and r.kind in ("vote", "unvote") and not dry_run:
+            # R2-B2：只给本次触发的新评论点 👍；历史投票不再重发 reaction，cron 不发。
+            if (trigger_comment_id is not None and r.comment_id == trigger_comment_id
+                    and r.status == "ok" and r.kind in ("vote", "unvote") and not dry_run):
                 add_reaction(client, repo, r.comment_id, "+1")
+                actions.append(f"reaction:{r.comment_id}")
     return actions
+
+
+def patch_issue_quietly(client: GitHub, repo: str, number: int, payload: dict[str, Any]) -> None:
+    """PATCH Issue；机器人自己的 PATCH 会回一条 issues.edited 事件（sender 是机器人），
+    主流程按 sender 跳过，不会自循环。"""
+    client.request("PATCH", f"/repos/{repo}/issues/{number}", payload)
 
 
 # ---------------------------------------------------------------------------
@@ -360,24 +556,63 @@ def fetch_all_proposals(client: GitHub, repo: str) -> tuple[dict[int, dict[str, 
     return issues, raw_comments
 
 
-def collect_state(client: GitHub, repo: str, cfg: Config, now: str, event: dict[str, Any] | None = None) -> dict[str, Any]:
-    """拿「全局」账本：所有带「提案」标签的 Issue + 全部评论，按时间全局回放。
+def event_kind(event: dict[str, Any] | None) -> str:
+    """事件类型：issue_comment / issues / cron（None）。"""
+    if not event:
+        return "cron"
+    if event.get("__kind__"):
+        return str(event["__kind__"])
+    if "comment" in event:
+        return "issue_comment"
+    if "issue" in event and "action" in event:
+        return "issues"
+    return "cron"
 
-    - 评论事件与每日 cron / workflow_dispatch 走同一条路径：同一个人同一天在
-      不同提案下的投票共用一份每日余额（不会因为只看单条 Issue 而每题各投 3 张）。
-    - event 只用来保证「触发评论」一定在输入里（评论列表有轻微延迟时补上）。
-    """
-    if event is not None:
+
+def event_skip_reason(event: dict[str, Any] | None) -> str | None:
+    """哪些事件直接跳过（防自循环 / 无关事件）。返回跳过原因，None 表示要处理。"""
+    if event is None:
+        return None
+    kind = event_kind(event)
+    if kind == "issues":
+        # 机器人自己 PATCH 正文 / 加标签产生的 issues 事件：sender 是 bot → 跳过，避免自循环。
+        if is_bot_user(event.get("sender")):
+            return "机器人自己改 Issue 触发的事件，忽略"
+        issue_raw = event.get("issue") or {}
+        labels = [l["name"] if isinstance(l, dict) else str(l) for l in (issue_raw.get("labels") or [])]
+        if PROPOSAL_LABEL not in labels:
+            return f"issue #{issue_raw.get('number', 0)} 没有「{PROPOSAL_LABEL}」标签，不处理"
+        action = str(event.get("action") or "")
+        # 置顶/转交/锁定等不影响公开文本与标签，不必重算；只处理编辑/标签/新开/重开。
+        if action not in ("edited", "labeled", "unlabeled", "opened", "reopened"):
+            return f"issues.{action} 事件不触发账本重算"
+        return None
+    if kind == "issue_comment":
         issue_raw = event.get("issue") or {}
         number = int(issue_raw.get("number", 0) or 0)
         labels = [l["name"] if isinstance(l, dict) else str(l) for l in (issue_raw.get("labels") or [])]
         if not number or PROPOSAL_LABEL not in labels:
-            return {"skipped": f"issue #{number} 没有「{PROPOSAL_LABEL}」标签，不处理"}
+            return f"issue #{number} 没有「{PROPOSAL_LABEL}」标签，不处理"
         trigger = event.get("comment") or {}
         if trigger and is_bot_comment(trigger):
-            return {"skipped": "机器人自己的评论，忽略"}
+            return "机器人自己的评论，忽略"
+        return None
+    return None
+
+
+def collect_state(client: GitHub, repo: str, cfg: Config, now: str, event: dict[str, Any] | None = None) -> dict[str, Any]:
+    """拿「全局」账本：所有带「提案」标签的 Issue + 全部评论，按时间全局回放。
+
+    - 评论事件、Issue 编辑、每日 cron / workflow_dispatch 走同一条路径：同一个人同一天在
+      不同提案下的投票共用一份每日余额（不会因为只看单条 Issue 而每题各投 3 张）。
+    - event 只用来保证「触发评论」一定在输入里（评论列表有轻微延迟时补上），并用于跳过
+      机器人自己产生的事件。
+    """
+    skip = event_skip_reason(event)
+    if skip:
+        return {"skipped": skip}
     issues, raw_comments = fetch_all_proposals(client, repo)
-    if event is not None:
+    if event is not None and event_kind(event) == "issue_comment":
         issue_raw = event["issue"]
         number = int(issue_raw["number"])
         trigger = event.get("comment") or {}
@@ -475,20 +710,53 @@ def write_repo_file(client: GitHub, repo: str, path: str, content: str, message:
     return False
 
 
-def render_data_files(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, Any]], now: str) -> tuple[str, str]:
-    """算出 data/ledger.json 与 data/snapshot.json 的完整内容（确定性输出，便于幂等比较）。"""
-    ledger_json = json.dumps(ledger.to_dict(now), ensure_ascii=False, indent=2) + "\n"
-    snapshot = build_snapshot(cfg, ledger, issues, now, load_releases(cfg))
+def _quarantined_ledger_dict(ledger: V.Ledger, now: str, quarantined: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    """data/ledger.json 的内容：命中红线隔离的提案，标题/链接换成占位（不把禁词提交进 main）。"""
+    data = ledger.to_dict(now)
+    for p in data["proposals"]:
+        if p["number"] in quarantined:
+            p["title"] = f"（标题含红线词，暂扣中 #{p['number']}）"
+            p["url"] = ""
+    return data
+
+
+def render_data_files(cfg: Config, ledger: V.Ledger, issues: dict[int, dict[str, Any]], now: str,
+                      quarantined: dict[int, dict[str, Any]] | None = None,
+                      contributors: dict[str, list[Any]] | None = None) -> tuple[str, str]:
+    """算出 data/ledger.json 与 data/snapshot.json 的完整内容（确定性输出，便于幂等比较）。
+
+    写盘前最后一道闸：两个文件的内容都会被红线扫描器再扫一遍；若还有命中（不应该发生），
+    直接抛错不写 —— 宁可这次不更新，也不把禁词提交进 main（否则 Pages/CI 会被自己的红线扫描卡死）。
+    """
+    quarantined = compute_quarantine(ledger, issues) if quarantined is None else quarantined
+    data = _quarantined_ledger_dict(ledger, now, quarantined)
+    ledger_json = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    snapshot = build_snapshot(cfg, ledger, issues, now, load_releases(cfg), quarantined=quarantined, contributors=contributors)
     snapshot_json = json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n"
+    for name, text in (("data/ledger.json", ledger_json), ("data/snapshot.json", snapshot_json)):
+        hits = redline_scan(text, name, allow_blocks=False)
+        if hits:
+            raise RuntimeError(f"拒绝写入 {name}：数据里仍有公开红线命中 {sorted({h['word'] for h in hits})}（应先隔离）")
     return ledger_json, snapshot_json
 
 
-def sync_all(client: GitHub, repo: str, cfg: Config, state: dict[str, Any], now: str, dry_run: bool = False) -> dict[str, Any]:
-    """把全局账本同步到 GitHub：到期说明、每个 Issue 的统计区/标签/回执、data/ 两个文件、Pages 触发。"""
+def sync_all(client: GitHub, repo: str, cfg: Config, state: dict[str, Any], now: str, dry_run: bool = False,
+             trigger_comment_id: int | None = None, event_kind: str = "cron", actor: str = "") -> dict[str, Any]:
+    """把全局账本同步到 GitHub：到期说明、每个 Issue 的统计区/标签/回执、data/ 两个文件、Pages 触发。
+
+    - trigger_comment_id：本次触发事件的评论 id（issue_comment created 才有）→ 只给它点 👍；
+      cron / workflow_dispatch / 编辑删除 / issues 事件传 None → 不发任何 reaction。
+    - actor：事件发送者（sender.login）；若发现 PATCH 之后出现的是机器人自己（events 里 sender 是 bot），
+      主流程已在外层跳过；这里仅记录。
+    """
     ledger: V.Ledger = state["ledger"]
     issues: dict[int, dict[str, Any]] = state["issues"]
     comments_by_issue: dict[int, list[dict[str, Any]]] = state["comments"]
-    report: dict[str, Any] = {"issues": {}, "expired": state["expired"], "ledger_written": False, "snapshot_written": False, "pages_dispatched": False}
+    quarantined = compute_quarantine(ledger, issues)
+    report: dict[str, Any] = {
+        "issues": {}, "expired": state["expired"], "ledger_written": False, "snapshot_written": False,
+        "pages_dispatched": False, "quarantined": sorted(quarantined),
+    }
 
     # 1) 给到期释放的认领发一条说明（带标记，不重复发）。
     for entry in state["expired"]:
@@ -505,19 +773,20 @@ def sync_all(client: GitHub, repo: str, cfg: Config, state: dict[str, Any], now:
                 post_reply(client, repo, number, marker,
                            f"@{entry['director']} 的认领已到期（{when} 北京时间截止前未交样片或明确进度），已自动释放回池。欢迎其他导演评论 `/claim 制作思路 + 预计交付日期` 重新认领。")
 
-    # 2) 每个 Issue：统计区、标签、回执、reaction。
+    # 2) 每个 Issue：统计区、标签、回执、reaction（只对触发评论）。
     for number in sorted(issues):
         st = ledger.proposals[number]
         st.labels = list(issues[number]["labels"])
-        actions = sync_issue_state(client, repo, cfg, ledger, st, issues[number], comments_by_issue.get(number, []), now, dry_run=dry_run)
+        actions = sync_issue_state(client, repo, cfg, ledger, st, issues[number], comments_by_issue.get(number, []), now,
+                                   dry_run=dry_run, trigger_comment_id=trigger_comment_id, quarantine=quarantined.get(number))
         report["issues"].setdefault(number, []).extend(actions)
         # 回执里已回过的也记下来（便于测试/排查）
         for r in st.receipts:
             if r.status in ("ok", "rejected", "info") and r.kind != "none":
                 report["issues"][number].append(f"receipt:{r.kind}:{r.comment_id}:{r.status}")
 
-    # 3) data/ledger.json 与 data/snapshot.json：内容没变不提交。
-    ledger_json, snapshot_json = render_data_files(cfg, ledger, issues, now)
+    # 3) data/ledger.json 与 data/snapshot.json：内容没变不提交；写前再扫一遍红线。
+    ledger_json, snapshot_json = render_data_files(cfg, ledger, issues, now, quarantined=quarantined)
     report["ledger_written"] = write_repo_file(client, repo, "data/ledger.json", ledger_json, "chore(data): 更新算力券账本 [skip ci]", dry_run=dry_run)
     report["snapshot_written"] = write_repo_file(client, repo, "data/snapshot.json", snapshot_json, "chore(data): 更新展厅快照 [skip ci]", dry_run=dry_run)
 
@@ -527,14 +796,53 @@ def sync_all(client: GitHub, repo: str, cfg: Config, state: dict[str, Any], now:
     return report
 
 
-def process_comment_event(client: GitHub, repo: str, cfg: Config, event: dict[str, Any], now: str, dry_run: bool = False) -> dict[str, Any]:
-    """issue_comment 事件：全局回放 + 同步（与 cron 全量重建同一路径）。"""
-    state = collect_state(client, repo, cfg, now, event=event)
+def event_trigger_comment_id(event: dict[str, Any] | None) -> int | None:
+    """issue_comment created 的新评论 id；其它事件（edited/deleted/issues/cron）返回 None。"""
+    if not event or event.get("__kind__") != "issue_comment":
+        return None
+    if str(event.get("action") or "created") != "created":
+        return None
+    cid = (event.get("comment") or {}).get("id")
+    try:
+        return int(cid) if cid is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def process_event(client: GitHub, repo: str, cfg: Config, event: dict[str, Any] | None, now: str, dry_run: bool = False) -> dict[str, Any]:
+    """任何事件（issue_comment / issues / None=cron）的统一入口：全局回放 + 同步。
+
+    - sender 是机器人（github-actions[bot]）→ 直接跳过（防自循环：机器人 PATCH 正文/加标签
+      会产生新的 issues.edited / issues.labeled 事件）。
+    - 👍 reaction 只发给 issue_comment created 的新评论（trigger_comment_id）；其它事件为 None。
+    """
+    ev = dict(event) if event is not None else None
+    if ev is not None and not ev.get("__kind__"):
+        ev["__kind__"] = "issue_comment" if "comment" in ev else ("issues" if "issue" in ev and "action" in ev else "cron")
+    if ev is not None and is_bot_user(ev.get("sender")):
+        return {"skipped": "sender 是机器人（防自循环），忽略"}
+    state = collect_state(client, repo, cfg, now, event=ev)
     if "skipped" in state:
         return state
-    report = sync_all(client, repo, cfg, state, now, dry_run=dry_run)
-    report["trigger_issue"] = int(event["issue"]["number"])
+    report = sync_all(
+        client, repo, cfg, state, now, dry_run=dry_run,
+        trigger_comment_id=event_trigger_comment_id(ev),
+        event_kind=event_kind(ev),
+        actor=str(((ev or {}).get("sender") or {}).get("login", "")),
+    )
+    if ev is not None and ev.get("issue"):
+        try:
+            report["trigger_issue"] = int(ev["issue"]["number"])
+        except (KeyError, TypeError, ValueError):
+            pass
     return report
+
+
+def process_comment_event(client: GitHub, repo: str, cfg: Config, event: dict[str, Any], now: str, dry_run: bool = False) -> dict[str, Any]:
+    """issue_comment 事件（created / edited / deleted 都走这里）：全局回放 + 同步。"""
+    ev = dict(event)
+    ev.setdefault("__kind__", "issue_comment")
+    return process_event(client, repo, cfg, ev, now, dry_run=dry_run)
 
 
 # ---------------------------------------------------------------------------
@@ -588,8 +896,11 @@ def run_fixture(path: Path, cfg: Config, now_override: str | None = None, verbos
             "receipts": [{"comment_id": r.comment_id, "author": r.author, "kind": r.kind, "status": r.status, "counted": r.counted, "message": r.message} for r in state.receipts],
             "stats_block": stats,
         })
-    report["ledger"] = ledger.to_dict(now)
-    report["snapshot"] = build_snapshot(cfg, ledger, {i["number"]: i for i in issues}, now, load_releases(cfg))
+    issue_map = {i["number"]: i for i in issues}
+    quarantined = compute_quarantine(ledger, issue_map)
+    report["quarantined"] = {str(k): {"title_hit": True, "words_hidden": v["count"]} for k, v in quarantined.items()}
+    report["ledger"] = _quarantined_ledger_dict(ledger, now, quarantined)
+    report["snapshot"] = build_snapshot(cfg, ledger, issue_map, now, load_releases(cfg), quarantined=quarantined)
     if verbose:
         print(f"== dry-run @ {now} ==")
         for it in report["issues"]:
@@ -604,6 +915,8 @@ def run_fixture(path: Path, cfg: Config, now_override: str | None = None, verbos
                 print(f"  {mark} [{r['kind']}] @{r['author']} #{r['comment_id']} +{r['counted']}: {r['message']}")
         if expired:
             print(f"\n到期释放: {expired}")
+        if quarantined:
+            print(f"\n红线隔离（不进展厅，挂「{V.LABEL_REDLINE_HOLD}」并提醒提案人）: {sorted(quarantined)}")
         print(f"\n生成快照：{len(report['snapshot']['proposals'])} 条提案")
     return report
 
@@ -642,18 +955,25 @@ def main(argv: list[str] | None = None) -> int:
     client = GitHub(token, repo)
 
     event: dict[str, Any] | None = None
-    if event_name == "issue_comment" and event_path:
+    if event_name in ("issue_comment", "issues") and event_path:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        event["__kind__"] = event_name if event_name != "issues" else "issues"
+        # 机器人自己改 Issue 正文/标签/评论会产生 issues.edited / issue_comment 事件：sender 是 bot 就跳过（防自循环）。
+        sender = event.get("sender") or {}
+        if is_bot_user(sender):
+            print(json.dumps({"skipped": "sender 是机器人（防自循环），忽略"}, ensure_ascii=False))
+            return 0
 
-    # 评论事件与 schedule / workflow_dispatch 共用同一条路径：全局回放 + 同步 + 写 data/ + 触发 Pages。
-    state = collect_state(client, repo, cfg, now, event=event)
-    if "skipped" in state:
-        print(json.dumps(state, ensure_ascii=False))
+    # 所有事件共用同一条路径：全局回放 + 同步 + 写 data/ + 触发 Pages。
+    report = process_event(client, repo, cfg, event, now, dry_run=False)
+    if "skipped" in report:
+        print(json.dumps(report, ensure_ascii=False))
         return 0
-    report = sync_all(client, repo, cfg, state, now, dry_run=False)
+    state = {"issues": {n: None for n in report.get("issues", [])}, "expired": report.get("expired", [])}
     print(json.dumps({
         "issues": sorted(state["issues"]),
         "expired": [e["director"] for e in state["expired"]],
+        "quarantined": report["quarantined"],
         "ledger_written": report["ledger_written"],
         "snapshot_written": report["snapshot_written"],
         "pages_dispatched": report["pages_dispatched"],
