@@ -1,10 +1,24 @@
 {
   "schema": 1,
-  "generated_at": null,
+  "generated_at": "2026-12-31T17:49:26.638065+08:00",
   "repo": "AIzenHi/open-director",
   "threshold": 50,
   "monthly_slots": 2,
-  "season": null,
+  "daily_vouchers": 3,
+  "default_vote": 1,
+  "vote_max_per_comment": 3,
+  "per_proposal_vote_cap": 20,
+  "claim_lock_days": 7,
+  "claim_extension_days": 7,
+  "season_label": "S13（2026-12-07 ~ 2027-01-03）",
+  "season_days_until_end": 4,
+  "season": {
+    "index": 12,
+    "label": "S13（2026-12-07 ~ 2027-01-03）",
+    "start": "2026-12-07",
+    "end": "2027-01-03",
+    "days_until_end": 4
+  },
   "config": {
     "daily_vouchers": 3,
     "default_vote": 1,
@@ -15,17 +29,109 @@
     "claim_lock_days": 7,
     "claim_extension_days": 7,
     "season_weeks": 4,
-    "season_days": 28,
-    "season_epoch": "2026-01-05"
+    "season_days": 28
   },
-  "proposals": [],
-  "releases": [],
-  "daily_vouchers": 3,
-  "default_vote": 1,
-  "vote_max_per_comment": 3,
-  "per_proposal_vote_cap": 20,
-  "claim_lock_days": 7,
-  "claim_extension_days": 7,
-  "season_label": null,
-  "season_days_until_end": null
+  "proposals": [
+    {
+      "slug": "001-雨的第七种写法",
+      "issue_number": 1,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/1",
+      "title": "提案：雨的第七种写法",
+      "excerpt": "001 · 雨的第七种写法 一句话钩子：一位盲人气象员用六种语言听过雨，第七种，只有站在屋檐下的那个小孩听得见。 | 项 | 内容 | | | | | 目标时长 | 60 秒 | | 画幅 | 竖屏 9:16 | | 风格类型 | 诗意奇幻 / 治愈 | | 制作难度 | 中 | | 角色一致性 | 不需要（两名人物的",
+      "votes": 0,
+      "votes_all_time": 0,
+      "votes_season": 0,
+      "voters": 0,
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:中"
+      ],
+      "status": "状态:征集中",
+      "claim_status": "",
+      "claim": null,
+      "contributors": []
+    },
+    {
+      "slug": "002-最后一班渡轮",
+      "issue_number": 2,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/2",
+      "title": "提案：最后一班渡轮",
+      "excerpt": "002 · 最后一班渡轮 一句话钩子：末班渡轮永远晚点七分钟，船上的乘客都在等一个不会再回来的人——除了船长。 | 项 | 内容 | | | | | 目标时长 | 60 秒 | | 画幅 | 横屏 16:9 | | 风格类型 | 悬疑温情 / 都市童话 | | 制作难度 | 中 | | 角色一致性 | 需要（船长需 3",
+      "votes": 0,
+      "votes_all_time": 0,
+      "votes_season": 0,
+      "voters": 0,
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:中"
+      ],
+      "status": "状态:征集中",
+      "claim_status": "",
+      "claim": null,
+      "contributors": []
+    },
+    {
+      "slug": "003-失物招领处",
+      "issue_number": 3,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/3",
+      "title": "提案：失物招领处的哑巴钟",
+      "excerpt": "003 · 失物招领处的哑巴钟 一句话钩子：城市失物招领处堆满无人认领的雨伞、钥匙和照片，只有那一口停走的落地钟，在午夜准点敲响。 | 项 | 内容 | | | | | 目标时长 | 60 秒 | | 画幅 | 竖屏 9:16 | | 风格类型 | 奇幻 / 轻悬疑 | | 制作难度 | 低 | | 角色一致性 | 不",
+      "votes": 0,
+      "votes_all_time": 0,
+      "votes_season": 0,
+      "voters": 0,
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:低"
+      ],
+      "status": "状态:征集中",
+      "claim_status": "",
+      "claim": null,
+      "contributors": []
+    },
+    {
+      "slug": "004-会唱歌的旧收音机",
+      "issue_number": 4,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/4",
+      "title": "提案：会唱歌的旧收音机",
+      "excerpt": "004 · 会唱歌的旧收音机 一句话钩子：旧货摊上淘来的老收音机只播一个频道：一个从没听过的电台，在给二十年后的你点歌。 | 项 | 内容 | | | | | 目标时长 | 30 秒 | | 画幅 | 横屏 16:9 | | 风格类型 | 怀旧 / 科幻温情 | | 制作难度 | 中 | | 角色一致性 | 低（主角只",
+      "votes": 0,
+      "votes_all_time": 0,
+      "votes_season": 0,
+      "voters": 0,
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:中"
+      ],
+      "status": "状态:征集中",
+      "claim_status": "",
+      "claim": null,
+      "contributors": []
+    },
+    {
+      "slug": "005-先别叫醒月亮",
+      "issue_number": 5,
+      "issue_url": "https://github.com/AIzenHi/open-director/issues/5",
+      "title": "提案：先别叫醒月亮",
+      "excerpt": "005 · 先别叫醒月亮 一句话钩子：小城里有个不成文的规矩：月亮累了，就一起把灯调暗——今晚，灯忽然灭不掉了。 | 项 | 内容 | | | | | 目标时长 | 30 秒 | | 画幅 | 竖屏 9:16 | | 风格类型 | 童话 / 环境寓言 | | 制作难度 | 高 | | 角色一致性 | 不需要（人物主要是",
+      "votes": 0,
+      "votes_all_time": 0,
+      "votes_season": 0,
+      "voters": 0,
+      "labels": [
+        "提案",
+        "状态:征集中",
+        "难度:高"
+      ],
+      "status": "状态:征集中",
+      "claim_status": "",
+      "claim": null,
+      "contributors": []
+    }
+  ],
+  "releases": []
 }
