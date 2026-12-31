@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-31T17:49:26.638065+08:00",
+  "generated_at": "2026-12-31T17:51:14.106245+08:00",
   "repo": "AIzenHi/open-director",
   "threshold": 50,
   "monthly_slots": 2,
@@ -38,10 +38,10 @@
       "issue_url": "https://github.com/AIzenHi/open-director/issues/1",
       "title": "提案：雨的第七种写法",
       "excerpt": "001 · 雨的第七种写法 一句话钩子：一位盲人气象员用六种语言听过雨，第七种，只有站在屋檐下的那个小孩听得见。 | 项 | 内容 | | | | | 目标时长 | 60 秒 | | 画幅 | 竖屏 9:16 | | 风格类型 | 诗意奇幻 / 治愈 | | 制作难度 | 中 | | 角色一致性 | 不需要（两名人物的",
-      "votes": 0,
-      "votes_all_time": 0,
-      "votes_season": 0,
-      "voters": 0,
+      "votes": 2,
+      "votes_all_time": 2,
+      "votes_season": 2,
+      "voters": 1,
       "labels": [
         "提案",
         "状态:征集中",
