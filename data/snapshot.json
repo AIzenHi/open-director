@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-31T17:51:14.106245+08:00",
+  "generated_at": "2027-01-01T09:21:17.038853+08:00",
   "repo": "AIzenHi/open-director",
   "threshold": 50,
   "monthly_slots": 2,
@@ -11,13 +11,13 @@
   "claim_lock_days": 7,
   "claim_extension_days": 7,
   "season_label": "S13（2026-12-07 ~ 2027-01-03）",
-  "season_days_until_end": 4,
+  "season_days_until_end": 3,
   "season": {
     "index": 12,
     "label": "S13（2026-12-07 ~ 2027-01-03）",
     "start": "2026-12-07",
     "end": "2027-01-03",
-    "days_until_end": 4
+    "days_until_end": 3
   },
   "config": {
     "daily_vouchers": 3,
