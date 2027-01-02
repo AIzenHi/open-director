@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "generated_at": "2027-01-01T09:21:17.038853+08:00",
+  "generated_at": "2027-01-02T09:10:43.236371+08:00",
   "season": {
     "index": 12,
     "label": "S13（2026-12-07 ~ 2027-01-03）",
     "start": "2026-12-07",
     "end": "2027-01-03",
-    "days_until_end": 3
+    "days_until_end": 2
   },
   "config": {
     "daily_vouchers": 3,
